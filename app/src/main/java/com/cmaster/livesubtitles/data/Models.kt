@@ -101,12 +101,15 @@ data class CmasterSettings(
     val fontSizePx: Int = 18,
     val maxLines: Int = 3,
     val bgOpacity: Int = 82,
-    val autoClearSeconds: Int = 6,
+    val autoClearSeconds: Int = 8,
+    val minDisplaySeconds: Int = 2,     // Each line stays visible at least 2s before blank auto-clear
+    val visibleHistoryLines: Int = 3,   // How many rolling lines show at once (newest bottom, older move UP)
 
-    // Overlay position & width
+    // Overlay position & resizable size
     val overlayX: Int = 24,
     val overlayY: Int = 180,
-    val overlayWidthDp: Int = 328
+    val overlayWidthDp: Int = 340,
+    val overlayHeightDp: Int = 136      // Fixed resizable box height (dp)
 )
 
 data class SessionState(
@@ -116,8 +119,10 @@ data class SessionState(
     val isModelReady: Boolean = false,
     val isDownloadingModel: Boolean = false,
     val entries: List<SubtitleEntry> = emptyList(),
+    val visibleLines: List<SubtitleEntry> = emptyList(), // Rolling queue shown in overlay (oldest top -> newest bottom)
     val currentOriginal: String = "",
     val currentTranslation: String = "",
+    val lastLineShownAtMs: Long = 0L,
     val lastLatencyMs: Long = 0L,
     val isTapThroughActive: Boolean = false,
     val isOverlayVisible: Boolean = true,

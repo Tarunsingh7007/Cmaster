@@ -106,6 +106,50 @@ fun SubtitleSettingsSheet(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
+                SectionLabel("MIN READ TIME (BEFORE DISAPPEARING)")
+                LabeledSlider(
+                    valueLabel = "${settings.minDisplaySeconds} s",
+                    value = settings.minDisplaySeconds.toFloat(),
+                    range = 1f..8f,
+                    steps = 6,
+                    onValueChange = { v -> onUpdate { it.copy(minDisplaySeconds = v.roundToInt()) } }
+                )
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                SectionLabel("ROLLING LINES (OLD LINES MOVE UP)")
+                LabeledSlider(
+                    valueLabel = "${settings.visibleHistoryLines}",
+                    value = settings.visibleHistoryLines.toFloat(),
+                    range = 1f..6f,
+                    steps = 4,
+                    onValueChange = { v -> onUpdate { it.copy(visibleHistoryLines = v.roundToInt()) } }
+                )
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                SectionLabel("TRANSLATION BOX WIDTH")
+                LabeledSlider(
+                    valueLabel = "${settings.overlayWidthDp} dp",
+                    value = settings.overlayWidthDp.toFloat(),
+                    range = 200f..560f,
+                    steps = 17,
+                    onValueChange = { v -> onUpdate { it.copy(overlayWidthDp = v.roundToInt()) } }
+                )
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                SectionLabel("TRANSLATION BOX HEIGHT")
+                LabeledSlider(
+                    valueLabel = "${settings.overlayHeightDp} dp",
+                    value = settings.overlayHeightDp.toFloat(),
+                    range = 72f..360f,
+                    steps = 17,
+                    onValueChange = { v -> onUpdate { it.copy(overlayHeightDp = v.roundToInt()) } }
+                )
+
+                Spacer(modifier = Modifier.height(18.dp))
+
                 SectionLabel("DISPLAY MODE")
                 SegmentedRow(
                     options = DisplayMode.entries.map { it.label },
@@ -350,7 +394,7 @@ private fun LabeledSlider(
             color = CmasterColors.TextPrimary,
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.width(56.dp)
+            modifier = Modifier.width(68.dp)
         )
         Slider(
             value = value,

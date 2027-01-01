@@ -51,10 +51,13 @@ object SettingsRepository {
             fontSizePx = prefs.getInt("fontSizePx", 18).coerceIn(12, 34),
             maxLines = prefs.getInt("maxLines", 3).coerceIn(1, 6),
             bgOpacity = prefs.getInt("bgOpacity", 82).coerceIn(0, 100),
-            autoClearSeconds = prefs.getInt("autoClearSeconds", 6).coerceIn(0, 30),
+            autoClearSeconds = prefs.getInt("autoClearSeconds", 8).coerceIn(0, 30),
+            minDisplaySeconds = prefs.getInt("minDisplaySeconds", 2).coerceIn(1, 8),
+            visibleHistoryLines = prefs.getInt("visibleHistoryLines", 3).coerceIn(1, 6),
             overlayX = prefs.getInt("overlayX", 24),
             overlayY = prefs.getInt("overlayY", 180),
-            overlayWidthDp = prefs.getInt("overlayWidthDp", 328).coerceIn(220, 460)
+            overlayWidthDp = prefs.getInt("overlayWidthDp", 340).coerceIn(200, 640),
+            overlayHeightDp = prefs.getInt("overlayHeightDp", 136).coerceIn(68, 420)
         )
     }
 
@@ -80,9 +83,12 @@ object SettingsRepository {
             .putInt("maxLines", s.maxLines)
             .putInt("bgOpacity", s.bgOpacity)
             .putInt("autoClearSeconds", s.autoClearSeconds)
+            .putInt("minDisplaySeconds", s.minDisplaySeconds)
+            .putInt("visibleHistoryLines", s.visibleHistoryLines)
             .putInt("overlayX", s.overlayX)
             .putInt("overlayY", s.overlayY)
             .putInt("overlayWidthDp", s.overlayWidthDp)
+            .putInt("overlayHeightDp", s.overlayHeightDp)
 
         saveRegion(editor, "portrait", s.portraitRegion)
         saveRegion(editor, "landscape", s.landscapeRegion)
@@ -126,32 +132,79 @@ object SessionBus {
     }
 
     fun showSubtitle(original: String, translation: String, latencyMs: Long) {
+        val now = System.currentTimeMillis()
         _state.update { cur ->
-            val entry = SubtitleEntry(
+            val newEntry = SubtitleEntry(
                 originalText = original,
                 translatedText = translation,
-                latencyMs = latencyMs
+                latencyMs = latencyMs,
+                timestampMs = now
             )
+
+            // Smart rolling queue:
+            // - If new text is just an extension / minor OCR jitter of the last line,
+            //   update the last line in-place instead of pushing a duplicate upward!
+            // - Otherwise, append it so previous line moves UP cleanly!
+            val prevLast = cur.visibleLines.lastOrNull()
+            val shouldReplaceLast = prevLast != null && isSameOrExtension(prevLast.originalText, original) &&
+                (now - prevLast.timestampMs) < 2500L
+
+            val nextVisible = if (shouldReplaceLast) {
+                cur.visibleLines.dropLast(1) + newEntry
+            } else {
+                (cur.visibleLines + newEntry).takeLast(8)
+            }
+
+            val nextHistory = if (shouldReplaceLast && cur.entries.isNotEmpty()) {
+                cur.entries.dropLast(1) + newEntry
+            } else {
+                (cur.entries + newEntry).takeLast(80)
+            }
+
             cur.copy(
                 currentOriginal = original,
                 currentTranslation = translation,
+                visibleLines = nextVisible,
+                lastLineShownAtMs = now,
                 lastLatencyMs = latencyMs,
-                entries = (cur.entries + entry).takeLast(80),
+                entries = nextHistory,
                 errorBanner = null,
                 statusText = "⚡ ${latencyMs}ms"
             )
         }
     }
 
+    private fun isSameOrExtension(prev: String, next: String): Boolean {
+        val a = prev.trim()
+        val b = next.trim()
+        if (a == b) return true
+        if (a.length >= 2 && b.length >= 2 && (b.startsWith(a) || a.startsWith(b))) return true
+        return false
+    }
+
+    fun pruneExpiredVisible(maxAgeMs: Long) {
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        _state.update { cur ->
+            if (cur.visibleLines.isEmpty()) return@update cur
+            val kept = cur.visibleLines.filter { it.timestampMs >= cutoff }
+            if (kept.size == cur.visibleLines.size) cur
+            else cur.copy(
+                visibleLines = kept,
+                currentOriginal = kept.lastOrNull()?.originalText.orEmpty(),
+                currentTranslation = kept.lastOrNull()?.translatedText.orEmpty()
+            )
+        }
+    }
+
     fun clearCurrent() {
         _state.update {
-            it.copy(currentOriginal = "", currentTranslation = "")
+            it.copy(currentOriginal = "", currentTranslation = "", visibleLines = emptyList())
         }
     }
 
     fun clearHistory() {
         _state.update {
-            it.copy(entries = emptyList(), currentOriginal = "", currentTranslation = "")
+            it.copy(entries = emptyList(), visibleLines = emptyList(), currentOriginal = "", currentTranslation = "")
         }
     }
 }

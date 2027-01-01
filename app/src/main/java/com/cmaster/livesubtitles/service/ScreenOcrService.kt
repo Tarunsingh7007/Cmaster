@@ -286,13 +286,18 @@ class ScreenOcrService : Service() {
                     }
                 }
 
-                // Auto-clear timer when no new subtitle arrives
+                // Enforce minimum 2-second read hold + prune older expired rolling lines cleanly
+                val cur = SessionBus.state.value
+                val now = System.currentTimeMillis()
+                val minHoldMs = s.minDisplaySeconds.coerceAtLeast(1) * 1000L
                 val clearSec = s.autoClearSeconds
-                if (clearSec > 0 && lastActivityMs > 0) {
-                    val idle = System.currentTimeMillis() - lastActivityMs
-                    val cur = SessionBus.state.value
-                    if (idle >= clearSec * 1000L && (cur.currentOriginal.isNotEmpty() || cur.currentTranslation.isNotEmpty())) {
-                        lastRecognizedText = ""
+                if (clearSec > 0 && cur.visibleLines.isNotEmpty()) {
+                    val maxAgeMs = maxOf(minHoldMs, clearSec * 1000L)
+                    SessionBus.pruneExpiredVisible(maxAgeMs)
+                }
+                if (s.autoClearBlank && cur.visibleLines.isNotEmpty() && lastRecognizedText.isEmpty()) {
+                    // Only clear after the newest line has stayed readable for at least minDisplaySeconds!
+                    if (now - cur.lastLineShownAtMs >= minHoldMs && clearSec == 0) {
                         SessionBus.clearCurrent()
                     }
                 }
@@ -440,9 +445,14 @@ class ScreenOcrService : Service() {
         }.getOrElse { "" }.trim()
 
         if (text.isEmpty()) {
+            // Never wipe the subtitle immediately! Keep it readable for at least minDisplaySeconds
+            // while rolling history naturally shifts old lines upward.
             if (s.autoClearBlank && lastRecognizedText.isNotEmpty()) {
-                lastRecognizedText = ""
-                SessionBus.clearCurrent()
+                val elapsed = System.currentTimeMillis() - SessionBus.state.value.lastLineShownAtMs
+                val minHoldMs = s.minDisplaySeconds.coerceAtLeast(1) * 1000L
+                if (elapsed >= minHoldMs) {
+                    lastRecognizedText = ""
+                }
             }
             return
         }
@@ -480,9 +490,9 @@ class ScreenOcrService : Service() {
     private fun cycleOverlayWidth() {
         SettingsRepository.update { cur ->
             val next = when {
-                cur.overlayWidthDp < 280 -> 328
-                cur.overlayWidthDp < 370 -> 410
-                else -> 252
+                cur.overlayWidthDp < 280 -> 340
+                cur.overlayWidthDp < 400 -> 440
+                else -> 260
             }
             cur.copy(overlayWidthDp = next)
         }

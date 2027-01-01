@@ -42,7 +42,8 @@ import kotlin.math.roundToInt
 
 /**
  * Manages:
- * 1. Floating dual-subtitle overlay (drag, tap-through, live customization, latency badge)
+ * 1. Resizable rolling dual-subtitle overlay (drag move, bottom-right ◢ drag resize, tap-through)
+ *    - Newest sentence appears at the bottom; previous sentence shifts UPWARD instead of vanishing!
  * 2. Dashed cyan OCR region indicator box
  * 3. Interactive full-screen drag-to-select subtitle box picker
  */
@@ -57,18 +58,18 @@ class OcrOverlayManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
-    private var rootView: LinearLayout? = null
+    private var rootFrame: FrameLayout? = null
     private var headerBar: LinearLayout? = null
     private var badgeView: TextView? = null
     private var modeChip: TextView? = null
     private var lockChip: TextView? = null
+    private var resizeHandle: TextView? = null
     private var contentContainer: LinearLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var isAttached = false
 
     private var outlineView: DashedBoxView? = null
     private var outlineLp: WindowManager.LayoutParams? = null
-
     private var pickerView: View? = null
 
     private var lastSettings: CmasterSettings = SettingsRepository.settings.value
@@ -93,7 +94,7 @@ class OcrOverlayManager(
     fun show() {
         mainHandler.post {
             if (!Settings.canDrawOverlays(context)) return@post
-            if (!isAttached) buildAndAttach() else rootView?.visibility = View.VISIBLE
+            if (!isAttached) buildAndAttach() else rootFrame?.visibility = View.VISIBLE
             updateOutline(lastState, lastSettings)
             render(lastState, lastSettings)
         }
@@ -121,13 +122,13 @@ class OcrOverlayManager(
                             rw = (w / screenW).coerceIn(0.05f, 1f),
                             rh = (h / screenH).coerceIn(0.03f, 0.8f)
                         )
-                        // Auto-position subtitle box cleanly ABOVE the drawn OCR box!
                         val boxW = dpToPx(lastSettings.overlayWidthDp).coerceAtMost(screenW - dpToPx(16))
+                        val boxH = dpToPx(lastSettings.overlayHeightDp).coerceAtMost(screenH - dpToPx(40))
                         val autoX = ((left + (w - boxW) / 2f).roundToInt()).coerceIn(dpToPx(8), (screenW - boxW - dpToPx(8)).coerceAtLeast(0))
-                        val autoY = if (top > dpToPx(110)) {
-                            (top - dpToPx(96)).roundToInt()
+                        val autoY = if (top > boxH + dpToPx(16)) {
+                            (top - boxH - dpToPx(10)).roundToInt()
                         } else {
-                            (bottom + dpToPx(12)).roundToInt().coerceAtMost((screenH - dpToPx(100)).coerceAtLeast(0))
+                            (bottom + dpToPx(12)).roundToInt().coerceAtMost((screenH - boxH - dpToPx(8)).coerceAtLeast(0))
                         }
                         SettingsRepository.update { cur ->
                             if (landscape) {
@@ -164,16 +165,14 @@ class OcrOverlayManager(
 
     private fun moveSubtitleOverlay(x: Int, y: Int) {
         val lp = layoutParams ?: return
-        val rv = rootView ?: return
+        val rv = rootFrame ?: return
         lp.x = x
         lp.y = y
         runCatching { windowManager.updateViewLayout(rv, lp) }
     }
 
     private fun removePickerInternal() {
-        pickerView?.let { v ->
-            runCatching { windowManager.removeView(v) }
-        }
+        pickerView?.let { v -> runCatching { windowManager.removeView(v) } }
         pickerView = null
     }
 
@@ -182,7 +181,7 @@ class OcrOverlayManager(
         lastSettings = settings
         mainHandler.post {
             if (!state.isOverlayVisible) {
-                rootView?.visibility = View.GONE
+                rootFrame?.visibility = View.GONE
                 outlineView?.visibility = View.GONE
                 return@post
             }
@@ -193,10 +192,10 @@ class OcrOverlayManager(
                     return@post
                 }
             }
-            rootView?.visibility = View.VISIBLE
+            rootFrame?.visibility = View.VISIBLE
             applyWindowFlags(settings)
-            updateOutline(state, settings)
             render(state, settings)
+            updateOutline(state, settings)
         }
     }
 
@@ -212,15 +211,16 @@ class OcrOverlayManager(
             outlineView?.let { v -> runCatching { windowManager.removeView(v) } }
             outlineView = null
             outlineLp = null
-            if (isAttached && rootView != null) {
-                runCatching { windowManager.removeView(rootView) }
+            if (isAttached && rootFrame != null) {
+                runCatching { windowManager.removeView(rootFrame) }
             }
-            rootView = null
+            rootFrame = null
             headerBar = null
             contentContainer = null
             badgeView = null
             modeChip = null
             lockChip = null
+            resizeHandle = null
             layoutParams = null
             isAttached = false
         }
@@ -230,30 +230,40 @@ class OcrOverlayManager(
     private fun buildAndAttach() {
         val s = lastSettings
         val (screenW, screenH) = getRealScreenSize()
-        val widthPx = dpToPx(s.overlayWidthDp).coerceAtMost(screenW - dpToPx(16))
+        val widthPx = dpToPx(s.overlayWidthDp).coerceAtMost(screenW - dpToPx(12))
+        val heightPx = dpToPx(s.overlayHeightDp).coerceAtMost(screenH - dpToPx(24))
 
         val lp = WindowManager.LayoutParams(
             widthPx,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            heightPx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             buildFlags(s.tapThrough),
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = s.overlayX.coerceIn(0, (screenW - widthPx).coerceAtLeast(0))
-            y = s.overlayY.coerceIn(0, (screenH - dpToPx(100)).coerceAtLeast(0))
+            y = s.overlayY.coerceIn(0, (screenH - heightPx).coerceAtLeast(0))
         }
 
-        val container = LinearLayout(context).apply {
+        val frame = FrameLayout(context).apply {
+            background = createCardBackground(s.bgOpacity, s.tapThrough)
+            clipChildren = true
+            clipToPadding = true
+        }
+
+        val column = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dpToPx(12), dpToPx(8), dpToPx(12), dpToPx(10))
-            background = createCardBackground(s.bgOpacity, s.tapThrough)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
         }
 
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dpToPx(5))
+            setPadding(0, 0, 0, dpToPx(4))
         }
 
         val badge = TextView(context).apply {
@@ -289,21 +299,86 @@ class OcrOverlayManager(
         header.addView(closeBtn)
         headerBar = header
 
+        // Bottom-anchored rolling subtitle area:
+        // newest line sits at bottom; previous lines shift UPWARD instead of vanishing!
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.BOTTOM
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
         }
         contentContainer = content
 
-        container.addView(header)
-        container.addView(content)
+        column.addView(header)
+        column.addView(content)
+        frame.addView(column)
 
+        // Bottom-right drag-to-resize grip (◢)
+        val grip = TextView(context).apply {
+            text = "◢"
+            setTextColor(Color.argb(200, 103, 232, 249))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding(dpToPx(6), dpToPx(6), dpToPx(4), dpToPx(2))
+            layoutParams = FrameLayout.LayoutParams(dpToPx(28), dpToPx(28)).apply {
+                gravity = Gravity.BOTTOM or Gravity.END
+            }
+        }
+        resizeHandle = grip
+        frame.addView(grip)
+
+        // Drag grip to resize width AND height live!
+        var rStartW = 0
+        var rStartH = 0
+        var rTouchX = 0f
+        var rTouchY = 0f
+        grip.setOnTouchListener { _, event ->
+            if (lastSettings.tapThrough) return@setOnTouchListener false
+            val curLp = layoutParams ?: return@setOnTouchListener false
+            val (sw, sh) = getRealScreenSize()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    rStartW = curLp.width
+                    rStartH = curLp.height
+                    rTouchX = event.rawX
+                    rTouchY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dw = (event.rawX - rTouchX).roundToInt()
+                    val dh = (event.rawY - rTouchY).roundToInt()
+                    val minW = dpToPx(200)
+                    val maxW = (sw - curLp.x - dpToPx(6)).coerceAtLeast(minW)
+                    val minH = dpToPx(72)
+                    val maxH = (sh - curLp.y - dpToPx(6)).coerceAtLeast(minH)
+                    curLp.width = (rStartW + dw).coerceIn(minW, maxW)
+                    curLp.height = (rStartH + dh).coerceIn(minH, maxH)
+                    runCatching { windowManager.updateViewLayout(frame, curLp) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val density = context.resources.displayMetrics.density
+                    val newWDp = (curLp.width / density).roundToInt().coerceIn(200, 640)
+                    val newHDp = (curLp.height / density).roundToInt().coerceIn(68, 420)
+                    SettingsRepository.update {
+                        it.copy(overlayWidthDp = newWDp, overlayHeightDp = newHDp)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        // Drag body to move overlay anywhere
         var startX = 0
         var startY = 0
         var touchX = 0f
         var touchY = 0f
         var moved = false
-
-        container.setOnTouchListener { _, event ->
+        frame.setOnTouchListener { _, event ->
             if (lastSettings.tapThrough) return@setOnTouchListener false
             val curLp = layoutParams ?: return@setOnTouchListener false
             val (sw, sh) = getRealScreenSize()
@@ -321,8 +396,8 @@ class OcrOverlayManager(
                     val dy = (event.rawY - touchY).roundToInt()
                     if (abs(dx) > 4 || abs(dy) > 4) moved = true
                     curLp.x = (startX + dx).coerceIn(0, (sw - curLp.width).coerceAtLeast(0))
-                    curLp.y = (startY + dy).coerceIn(0, (sh - dpToPx(64)).coerceAtLeast(0))
-                    runCatching { windowManager.updateViewLayout(container, curLp) }
+                    curLp.y = (startY + dy).coerceIn(0, (sh - curLp.height).coerceAtLeast(0))
+                    runCatching { windowManager.updateViewLayout(frame, curLp) }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
@@ -336,9 +411,9 @@ class OcrOverlayManager(
         }
 
         layoutParams = lp
-        rootView = container
+        rootFrame = frame
         runCatching {
-            windowManager.addView(container, lp)
+            windowManager.addView(frame, lp)
             isAttached = true
         }
     }
@@ -387,19 +462,23 @@ class OcrOverlayManager(
 
     private fun applyWindowFlags(settings: CmasterSettings) {
         val lp = layoutParams ?: return
-        val rv = rootView ?: return
-        val (sw, _) = getRealScreenSize()
-        val targetWidth = dpToPx(settings.overlayWidthDp).coerceAtMost(sw - dpToPx(16))
+        val rv = rootFrame ?: return
+        val (sw, sh) = getRealScreenSize()
+        val targetWidth = dpToPx(settings.overlayWidthDp).coerceAtMost(sw - dpToPx(12))
+        val targetHeight = dpToPx(settings.overlayHeightDp).coerceAtMost(sh - dpToPx(24))
         val targetFlags = buildFlags(settings.tapThrough)
 
-        if (lp.flags != targetFlags || lp.width != targetWidth) {
+        if (lp.flags != targetFlags || lp.width != targetWidth || lp.height != targetHeight) {
             lp.flags = targetFlags
             lp.width = targetWidth
+            lp.height = targetHeight
             lp.x = lp.x.coerceIn(0, (sw - lp.width).coerceAtLeast(0))
+            lp.y = lp.y.coerceIn(0, (sh - lp.height).coerceAtLeast(0))
             runCatching { windowManager.updateViewLayout(rv, lp) }
         }
         rv.background = createCardBackground(settings.bgOpacity, settings.tapThrough)
         headerBar?.visibility = if (settings.tapThrough) View.GONE else View.VISIBLE
+        resizeHandle?.visibility = if (settings.tapThrough) View.GONE else View.VISIBLE
         lockChip?.text = if (settings.tapThrough) "\uD83D\uDD12" else "\uD83D\uDD13"
     }
 
@@ -425,31 +504,50 @@ class OcrOverlayManager(
 
         content.removeAllViews()
 
-        val orig = state.currentOriginal.trim()
-        val trans = state.currentTranslation.trim()
-
-        if (orig.isEmpty() && trans.isEmpty()) {
+        val lines = state.visibleLines.takeLast(s.visibleHistoryLines.coerceIn(1, 6))
+        if (lines.isEmpty()) {
             val msg = state.errorBanner ?: state.statusText.ifBlank { "Watching subtitle box…" }
-            content.addView(makeSubtitleTextView(msg, Color.parseColor("#CBD5E1"), s, isBold = false))
+            content.addView(makeSubtitleTextView(msg, Color.parseColor("#CBD5E1"), s, isBold = false, alpha = 0.9f))
             return
         }
 
         val origColor = parseColorSafe(s.originalColorHex, SubtitleColorPreset.WHITE.argb)
         val transColor = parseColorSafe(s.translationColorHex, SubtitleColorPreset.ORANGE.argb)
 
-        val showOrig = (s.displayMode == DisplayMode.BOTH || s.displayMode == DisplayMode.ORIGINAL) && orig.isNotEmpty()
-        val showTrans = (s.displayMode == DisplayMode.BOTH || s.displayMode == DisplayMode.TRANSLATION) && trans.isNotEmpty()
+        // Oldest lines at top (gently dimmed), newest line crisp at bottom!
+        lines.forEachIndexed { idx, entry ->
+            val distanceFromBottom = lines.lastIndex - idx
+            val alpha = when (distanceFromBottom) {
+                0 -> 1.0f
+                1 -> 0.72f
+                else -> 0.48f
+            }
 
-        if (showOrig) content.addView(makeSubtitleTextView(orig, origColor, s, isBold = false))
-        if (showOrig && showTrans) content.addView(spacerV(if (s.subtitleLayout == SubtitleLayout.BY_PHRASE) 2 else 4))
-        if (showTrans) content.addView(makeSubtitleTextView(trans, transColor, s, isBold = true))
+            val showOrig = (s.displayMode == DisplayMode.BOTH || s.displayMode == DisplayMode.ORIGINAL) && entry.originalText.isNotBlank()
+            val showTrans = (s.displayMode == DisplayMode.BOTH || s.displayMode == DisplayMode.TRANSLATION) && entry.translatedText.isNotBlank()
+
+            if (showOrig) {
+                content.addView(
+                    makeSubtitleTextView(entry.originalText, origColor, s, isBold = false, alpha = alpha)
+                )
+            }
+            if (showTrans) {
+                content.addView(
+                    makeSubtitleTextView(entry.translatedText, transColor, s, isBold = true, alpha = alpha)
+                )
+            }
+            if (idx < lines.lastIndex) {
+                content.addView(spacerV(if (s.subtitleLayout == SubtitleLayout.BY_PHRASE) 5 else 7))
+            }
+        }
     }
 
     private fun makeSubtitleTextView(
         text: String,
         color: Int,
         settings: CmasterSettings,
-        isBold: Boolean
+        isBold: Boolean,
+        alpha: Float
     ): TextView {
         val base = when (settings.font) {
             SubtitleFont.SYSTEM -> Typeface.DEFAULT
@@ -460,13 +558,14 @@ class OcrOverlayManager(
         return TextView(context).apply {
             this.text = text
             setTextColor(color)
+            this.alpha = alpha
             setTextSize(TypedValue.COMPLEX_UNIT_SP, settings.fontSizePx.toFloat())
             typeface = if (isBold) Typeface.create(base, Typeface.BOLD) else base
             gravity = if (settings.alignment == SubtitleAlign.CENTER) Gravity.CENTER_HORIZONTAL else Gravity.START
             maxLines = settings.maxLines
             ellipsize = TextUtils.TruncateAt.END
             setShadowLayer(4f, 0f, 1.5f, Color.argb(220, 0, 0, 0))
-            setLineSpacing(dpToPx(1).toFloat(), 1.08f)
+            setLineSpacing(dpToPx(1).toFloat(), 1.06f)
         }
     }
 
@@ -511,7 +610,6 @@ class OcrOverlayManager(
     private fun parseColorSafe(hex: String, fallback: Int): Int =
         runCatching { Color.parseColor(hex) }.getOrDefault(fallback)
 
-    /** Subtle dashed cyan box showing the active OCR watch area. */
     private class DashedBoxView(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -527,7 +625,6 @@ class OcrOverlayManager(
         }
     }
 
-    /** Full-screen interactive drag-to-select rectangle overlay. */
     @SuppressLint("ClickableViewAccessibility")
     private class RegionPickerView(
         context: Context,
