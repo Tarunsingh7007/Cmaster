@@ -9,16 +9,20 @@ import kotlin.math.sqrt
  */
 class AudioChunkEncoder(
     private val sampleRate: Int = 16000,
-    private val silenceThresholdRms: Double = 420.0,
-    private val maxChunkMs: Long = 4500L,
+    private val silenceThresholdRms: Double = 320.0,
+    private val maxChunkMs: Long = 3500L,
     private val minSpeechMs: Long = 450L,
-    private val silenceEndMs: Long = 650L
+    private val silenceEndMs: Long = 550L
 ) {
     private val pcmBuffer = ByteArrayOutputStream()
     private var speechStarted = false
     private var speechDurationMs = 0L
     private var trailingSilenceMs = 0L
     private var totalChunkMs = 0L
+
+    @Volatile
+    var lastRms: Double = 0.0
+        private set
 
     /**
      * Feeds 16-bit mono PCM bytes. Returns a complete WAV byte array when an utterance
@@ -28,6 +32,7 @@ class AudioChunkEncoder(
         if (length <= 0) return null
         val frameMs = (length / 2.0 / sampleRate * 1000.0).toLong().coerceAtLeast(1L)
         val rms = calculateRms(pcm, length)
+        lastRms = rms
 
         if (rms >= silenceThresholdRms) {
             speechStarted = true

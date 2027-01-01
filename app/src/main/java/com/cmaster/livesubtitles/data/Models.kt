@@ -38,9 +38,9 @@ enum class TranslationProvider(val label: String, val subtitle: String) {
 }
 
 enum class PhoneAudioSttMode(val label: String, val subtitle: String) {
-    SPEAKER_LOOPBACK("Acoustic Free", "No key — captures speaker sound via mic"),
-    GEMINI_AUDIO("Gemini Audio", "Direct internal audio (no echo, key required)"),
-    OPENAI_WHISPER("OpenAI Whisper", "Direct internal audio (no echo, key required)")
+    GEMINI_AUDIO("Gemini Audio (Free tier)", "Direct internal audio · no pause · 1-call translate"),
+    GROQ_WHISPER("Groq Whisper (Free tier)", "Ultra-fast 99 langs · no pause · auto-detect"),
+    OPENAI_WHISPER("OpenAI Whisper", "Direct internal audio · no pause")
 }
 
 enum class SubtitleColorPreset(val hex: String, val argb: Int, val label: String) {
@@ -115,21 +115,46 @@ data class CmasterSettings(
 
     // AI / Free Engine Settings
     val translationProvider: TranslationProvider = TranslationProvider.FREE_WEB,
-    val phoneAudioSttMode: PhoneAudioSttMode = PhoneAudioSttMode.SPEAKER_LOOPBACK,
+    val phoneAudioSttMode: PhoneAudioSttMode = PhoneAudioSttMode.GEMINI_AUDIO,
     val geminiApiKey: String = "",
+    val groqApiKey: String = "",
     val openAiApiKey: String = "",
     val deepLApiKey: String = "",
 
     // Overlay position & width
     val overlayX: Int = 24,
-    val overlayY: Int = 260,
+    val overlayY: Int = 110,
     val overlayWidthDp: Int = 328,
 
     // Account & usage
     val freeMinutesRemaining: Int = 999,
     val unlimitedMode: Boolean = true,
     val signedInEmail: String = ""
-)
+) {
+    fun hasAnyCloudSttKey(): Boolean =
+        geminiApiKey.isNotBlank() || groqApiKey.isNotBlank() || openAiApiKey.isNotBlank()
+
+    fun activeCloudSttMode(): PhoneAudioSttMode? = when (phoneAudioSttMode) {
+        PhoneAudioSttMode.GEMINI_AUDIO -> when {
+            geminiApiKey.isNotBlank() -> PhoneAudioSttMode.GEMINI_AUDIO
+            groqApiKey.isNotBlank() -> PhoneAudioSttMode.GROQ_WHISPER
+            openAiApiKey.isNotBlank() -> PhoneAudioSttMode.OPENAI_WHISPER
+            else -> null
+        }
+        PhoneAudioSttMode.GROQ_WHISPER -> when {
+            groqApiKey.isNotBlank() -> PhoneAudioSttMode.GROQ_WHISPER
+            geminiApiKey.isNotBlank() -> PhoneAudioSttMode.GEMINI_AUDIO
+            openAiApiKey.isNotBlank() -> PhoneAudioSttMode.OPENAI_WHISPER
+            else -> null
+        }
+        PhoneAudioSttMode.OPENAI_WHISPER -> when {
+            openAiApiKey.isNotBlank() -> PhoneAudioSttMode.OPENAI_WHISPER
+            groqApiKey.isNotBlank() -> PhoneAudioSttMode.GROQ_WHISPER
+            geminiApiKey.isNotBlank() -> PhoneAudioSttMode.GEMINI_AUDIO
+            else -> null
+        }
+    }
+}
 
 data class SessionState(
     val isRunning: Boolean = false,

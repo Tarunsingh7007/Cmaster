@@ -22,7 +22,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.cmaster.livesubtitles.data.AudioSource
-import com.cmaster.livesubtitles.data.PhoneAudioSttMode
 import com.cmaster.livesubtitles.data.SessionBus
 import com.cmaster.livesubtitles.data.SettingsRepository
 import com.cmaster.livesubtitles.engine.TtsSpeaker
@@ -65,8 +64,11 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             launchSubtitleService(result.resultCode, result.data)
         } else {
-            Toast.makeText(this, "Screen capture cancelled — starting in Acoustic mode.", Toast.LENGTH_SHORT).show()
-            launchSubtitleService(0, null)
+            Toast.makeText(
+                this,
+                "Audio capture permission cancelled. Cmaster needs it to hear YouTube without pausing.",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -267,16 +269,12 @@ class MainActivity : ComponentActivity() {
                 Toast.LENGTH_LONG
             ).show()
             openOverlayPermissionSettings()
-            // Still allow in-app captions immediately even before overlay permission is toggled!
         }
 
         val settings = SettingsRepository.settings.value
-        val needsProjection = settings.source == AudioSource.PHONE_AUDIO && (
-            (settings.phoneAudioSttMode == PhoneAudioSttMode.GEMINI_AUDIO && settings.geminiApiKey.isNotBlank()) ||
-                (settings.phoneAudioSttMode == PhoneAudioSttMode.OPENAI_WHISPER && settings.openAiApiKey.isNotBlank())
-            )
-
-        if (needsProjection) {
+        if (settings.source == AudioSource.PHONE_AUDIO) {
+            // ALWAYS use MediaProjection + AudioPlaybackCapture for Phone Audio
+            // so YouTube/videos NEVER pause due to SpeechRecognizer AudioFocus theft!
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
         } else {

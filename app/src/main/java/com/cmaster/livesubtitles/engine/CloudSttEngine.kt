@@ -22,8 +22,10 @@ data class SttTranscript(
 )
 
 /**
- * Cloud STT client for Phone Audio mode (AudioPlaybackCapture WAV chunks).
+ * Cloud STT client for non-pausing AudioRecord streams (internal Phone Audio via
+ * AudioPlaybackCapture OR non-focus-stealing Microphone AudioRecord).
  * - Gemini 2.0 Flash transcribes + translates in ONE low-latency call.
+ * - Groq Whisper (whisper-large-v3-turbo) offers ultra-fast free-tier transcription.
  * - OpenAI Whisper transcribes WAV chunks (then TranslationEngine translates).
  */
 class CloudSttEngine {
@@ -40,27 +42,23 @@ class CloudSttEngine {
         wavBytes: ByteArray,
         settings: CmasterSettings
     ): SttTranscript = withContext(Dispatchers.IO) {
-        when (settings.phoneAudioSttMode) {
-            PhoneAudioSttMode.GEMINI_AUDIO -> {
-                if (settings.geminiApiKey.isNotBlank()) {
-                    transcribeWithGemini(wavBytes, settings)
-                } else {
-                    SttTranscript("")
-                }
-            }
-
-            PhoneAudioSttMode.OPENAI_WHISPER -> {
-                if (settings.openAiApiKey.isNotBlank()) {
-                    transcribeWithWhisper(wavBytes, settings)
-                } else {
-                    SttTranscript("")
-                }
-            }
-
-            PhoneAudioSttMode.SPEAKER_LOOPBACK -> {
-                // Handled by MicRecognizerManager instead of raw PCM upload
-                SttTranscript("")
-            }
+        when (settings.activeCloudSttMode()) {
+            PhoneAudioSttMode.GEMINI_AUDIO -> transcribeWithGemini(wavBytes, settings)
+            PhoneAudioSttMode.GROQ_WHISPER -> transcribeWithOpenAiCompatibleWhisper(
+                url = "https://api.groq.com/openai/v1/audio/transcriptions",
+                apiKey = settings.groqApiKey,
+                model = "whisper-large-v3-turbo",
+                wavBytes = wavBytes,
+                settings = settings
+            )
+            PhoneAudioSttMode.OPENAI_WHISPER -> transcribeWithOpenAiCompatibleWhisper(
+                url = "https://api.openai.com/v1/audio/transcriptions",
+                apiKey = settings.openAiApiKey,
+                model = "whisper-1",
+                wavBytes = wavBytes,
+                settings = settings
+            )
+            null -> SttTranscript("")
         }
     }
 
@@ -133,10 +131,16 @@ class CloudSttEngine {
         }
     }
 
-    private fun transcribeWithWhisper(wavBytes: ByteArray, settings: CmasterSettings): SttTranscript {
+    private fun transcribeWithOpenAiCompatibleWhisper(
+        url: String,
+        apiKey: String,
+        model: String,
+        wavBytes: ByteArray,
+        settings: CmasterSettings
+    ): SttTranscript {
         val bodyBuilder = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
-            .addFormDataPart("model", "whisper-1")
+            .addFormDataPart("model", model)
             .addFormDataPart("response_format", "verbose_json")
             .addFormDataPart("file", "chunk.wav", wavBytes.toRequestBody(wavMedia))
 
@@ -145,13 +149,13 @@ class CloudSttEngine {
         }
 
         val req = Request.Builder()
-            .url("https://api.openai.com/v1/audio/transcriptions")
-            .header("Authorization", "Bearer ${settings.openAiApiKey.trim()}")
+            .url(url)
+            .header("Authorization", "Bearer ${apiKey.trim()}")
             .post(bodyBuilder.build())
             .build()
 
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("Whisper HTTP ${resp.code}")
+            if (!resp.isSuccessful) error("$model HTTP ${resp.code}")
             val json = JSONObject(resp.body?.string().orEmpty())
             val text = json.optString("text", "").trim()
             val lang = json.optString("language", "").trim()

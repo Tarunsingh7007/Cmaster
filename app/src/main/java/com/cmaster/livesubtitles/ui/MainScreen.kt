@@ -59,7 +59,6 @@ import com.cmaster.livesubtitles.data.AudioSource
 import com.cmaster.livesubtitles.data.CmasterSettings
 import com.cmaster.livesubtitles.data.DisplayMode
 import com.cmaster.livesubtitles.data.Languages
-import com.cmaster.livesubtitles.data.PhoneAudioSttMode
 import com.cmaster.livesubtitles.data.SessionState
 import com.cmaster.livesubtitles.data.SubtitleColorPreset
 import com.cmaster.livesubtitles.ui.theme.CmasterColors
@@ -744,12 +743,9 @@ private fun StatusBanner(
             session.errorBanner,
             onOpenSettings
         )
-        settings.source == AudioSource.PHONE_AUDIO &&
-            settings.phoneAudioSttMode == PhoneAudioSttMode.SPEAKER_LOOPBACK &&
-            settings.geminiApiKey.isBlank() &&
-            settings.openAiApiKey.isBlank() -> Triple(
-            "\uD83D\uDCA1",
-            "Free Acoustic Mode active · Add Gemini key for silent audio",
+        settings.source == AudioSource.PHONE_AUDIO && !settings.hasAnyCloudSttKey() -> Triple(
+            "\uD83D\uDD11",
+            "Add free Gemini or Groq key so YouTube never pauses",
             onOpenSettings
         )
         else -> Triple(

@@ -1,5 +1,7 @@
 package com.cmaster.livesubtitles.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -74,6 +77,7 @@ fun SubtitleSettingsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var langMenuOpen by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     val uiLang = Languages.byCode(settings.interfaceLangCode)
 
@@ -489,10 +493,36 @@ fun SubtitleSettingsSheet(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                ApiKeyField(
-                    label = "Gemini API Key (optional — free tier works)",
+                Text(
+                    text = "For non-pausing YouTube / Phone Audio captions, paste a free Gemini or Groq key below. (No credit card required.)",
+                    color = CmasterColors.TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                ApiKeyFieldWithLink(
+                    label = "Gemini API Key (free tier)",
+                    linkLabel = "Get free key ↗",
                     value = settings.geminiApiKey,
-                    onValueChange = { key -> onUpdate { it.copy(geminiApiKey = key) } }
+                    onValueChange = { key -> onUpdate { it.copy(geminiApiKey = key) } },
+                    onOpenLink = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
+                        }
+                    }
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                ApiKeyFieldWithLink(
+                    label = "Groq API Key (free tier · ultra-fast Whisper)",
+                    linkLabel = "Get free key ↗",
+                    value = settings.groqApiKey,
+                    onValueChange = { key -> onUpdate { it.copy(groqApiKey = key) } },
+                    onOpenLink = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://console.groq.com/keys")))
+                        }
+                    }
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 ApiKeyField(
@@ -780,6 +810,55 @@ private fun LabeledSlider(
                 activeTrackColor = Color(0xFF3B82F6),
                 inactiveTrackColor = Color(0xFF283457)
             )
+        )
+    }
+}
+
+@Composable
+private fun ApiKeyFieldWithLink(
+    label: String,
+    linkLabel: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    onOpenLink: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                color = CmasterColors.TextSecondary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = linkLabel,
+                color = CmasterColors.GlowSoft,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable(onClick = onOpenLink)
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = { Text("Paste key here…", color = CmasterColors.TextMuted, fontSize = 13.sp) },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = CmasterColors.SurfaceCardAlt,
+                unfocusedContainerColor = CmasterColors.SurfaceCardAlt,
+                focusedBorderColor = CmasterColors.GlowBright,
+                unfocusedBorderColor = CmasterColors.BorderSubtle,
+                focusedTextColor = CmasterColors.TextPrimary,
+                unfocusedTextColor = CmasterColors.TextPrimary
+            ),
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

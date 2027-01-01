@@ -58,13 +58,14 @@ object SettingsRepository {
             ),
             phoneAudioSttMode = safeEnum(
                 prefs.getString("phoneAudioSttMode", null),
-                PhoneAudioSttMode.SPEAKER_LOOPBACK
+                PhoneAudioSttMode.GEMINI_AUDIO
             ),
             geminiApiKey = prefs.getString("geminiApiKey", "") ?: "",
+            groqApiKey = prefs.getString("groqApiKey", "") ?: "",
             openAiApiKey = prefs.getString("openAiApiKey", "") ?: "",
             deepLApiKey = prefs.getString("deepLApiKey", "") ?: "",
             overlayX = prefs.getInt("overlayX", 24),
-            overlayY = prefs.getInt("overlayY", 260),
+            overlayY = prefs.getInt("overlayY", 110),
             overlayWidthDp = prefs.getInt("overlayWidthDp", 328).coerceIn(220, 420),
             freeMinutesRemaining = prefs.getInt("freeMinutesRemaining", 999),
             unlimitedMode = prefs.getBoolean("unlimitedMode", true),
@@ -99,6 +100,7 @@ object SettingsRepository {
             .putString("translationProvider", s.translationProvider.name)
             .putString("phoneAudioSttMode", s.phoneAudioSttMode.name)
             .putString("geminiApiKey", s.geminiApiKey)
+            .putString("groqApiKey", s.groqApiKey)
             .putString("openAiApiKey", s.openAiApiKey)
             .putString("deepLApiKey", s.deepLApiKey)
             .putInt("overlayX", s.overlayX)

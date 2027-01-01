@@ -152,7 +152,7 @@ class OverlayManager(
         val modeBtn = makeChipButton(s.displayMode.label.take(4)) { onCycleDisplayMode() }
         modeChip = modeBtn
         val sizeBtn = makeChipButton("↔") { onCycleWidth() }
-        val lockBtn = makeChipButton("\uD83D\uDD12") { onToggleTapThrough() }
+        val lockBtn = makeChipButton("\uD83D\uDD13") { onToggleTapThrough() }
         val closeBtn = makeChipButton("✕") { onStopRequested() }.apply {
             setTextColor(Color.parseColor("#FCA5A5"))
         }
