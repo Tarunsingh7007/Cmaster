@@ -43,8 +43,9 @@ import kotlin.math.roundToInt
 /**
  * Manages:
  * 1. Resizable rolling dual-subtitle overlay (drag move, bottom-right ◢ drag resize, tap-through)
- *    - Newest sentence appears at the bottom; previous sentence shifts UPWARD instead of vanishing!
- * 2. Dashed cyan OCR region indicator box
+ * 2. Directly MOVABLE & RESIZABLE dashed cyan OCR capture box (pixel-aligned using rawX/rawY
+ *    + LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES + FLAG_LAYOUT_NO_LIMITS so it matches
+ *    ImageReader pixel coordinates EXACTLY with zero status-bar offset!)
  * 3. Interactive full-screen drag-to-select subtitle box picker
  */
 class OcrOverlayManager(
@@ -68,8 +69,11 @@ class OcrOverlayManager(
     private var layoutParams: WindowManager.LayoutParams? = null
     private var isAttached = false
 
-    private var outlineView: DashedBoxView? = null
+    // Directly movable & resizable OCR watch box
+    private var outlineFrame: FrameLayout? = null
     private var outlineLp: WindowManager.LayoutParams? = null
+    private var outlineGrip: TextView? = null
+    private var outlineTag: TextView? = null
     private var pickerView: View? = null
 
     private var lastSettings: CmasterSettings = SettingsRepository.settings.value
@@ -91,6 +95,16 @@ class OcrOverlayManager(
         }
     }
 
+    /** Ensure overlay windows share exact (0,0) top-left origin with MediaProjection/ImageReader! */
+    private fun applyEdgeToEdge(lp: WindowManager.LayoutParams) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        lp.flags = lp.flags or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+    }
+
     fun show() {
         mainHandler.post {
             if (!Settings.canDrawOverlays(context)) return@post
@@ -104,31 +118,32 @@ class OcrOverlayManager(
         mainHandler.post {
             if (!Settings.canDrawOverlays(context)) return@post
             removePickerInternal()
-            outlineView?.visibility = View.GONE
+            outlineFrame?.visibility = View.GONE
 
             val (screenW, screenH) = getRealScreenSize()
             val landscape = isLandscape()
 
             val picker = RegionPickerView(
                 context = context,
-                onConfirmed = { left, top, right, bottom ->
+                onConfirmed = { rawLeft, rawTop, rawRight, rawBottom ->
                     removePickerInternal()
-                    val w = right - left
-                    val h = bottom - top
+                    val w = rawRight - rawLeft
+                    val h = rawBottom - rawTop
                     if (w >= dpToPx(36) && h >= dpToPx(18)) {
                         val region = OcrRegion(
-                            rx = (left / screenW).coerceIn(0f, 0.98f),
-                            ry = (top / screenH).coerceIn(0f, 0.98f),
+                            rx = (rawLeft / screenW).coerceIn(0f, 0.98f),
+                            ry = (rawTop / screenH).coerceIn(0f, 0.98f),
                             rw = (w / screenW).coerceIn(0.05f, 1f),
                             rh = (h / screenH).coerceIn(0.03f, 0.8f)
                         )
+                        // Auto-position translation box cleanly ABOVE the drawn OCR box!
                         val boxW = dpToPx(lastSettings.overlayWidthDp).coerceAtMost(screenW - dpToPx(16))
                         val boxH = dpToPx(lastSettings.overlayHeightDp).coerceAtMost(screenH - dpToPx(40))
-                        val autoX = ((left + (w - boxW) / 2f).roundToInt()).coerceIn(dpToPx(8), (screenW - boxW - dpToPx(8)).coerceAtLeast(0))
-                        val autoY = if (top > boxH + dpToPx(16)) {
-                            (top - boxH - dpToPx(10)).roundToInt()
+                        val autoX = ((rawLeft + (w - boxW) / 2f).roundToInt()).coerceIn(dpToPx(8), (screenW - boxW - dpToPx(8)).coerceAtLeast(0))
+                        val autoY = if (rawTop > boxH + dpToPx(16)) {
+                            (rawTop - boxH - dpToPx(10)).roundToInt()
                         } else {
-                            (bottom + dpToPx(12)).roundToInt().coerceAtMost((screenH - boxH - dpToPx(8)).coerceAtLeast(0))
+                            (rawBottom + dpToPx(12)).roundToInt().coerceAtMost((screenH - boxH - dpToPx(8)).coerceAtLeast(0))
                         }
                         SettingsRepository.update { cur ->
                             if (landscape) {
@@ -150,13 +165,17 @@ class OcrOverlayManager(
             )
 
             val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
+                screenW,
+                screenH,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT
-            )
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = 0
+                y = 0
+            }
+            applyEdgeToEdge(lp)
 
             pickerView = picker
             runCatching { windowManager.addView(picker, lp) }
@@ -182,7 +201,7 @@ class OcrOverlayManager(
         mainHandler.post {
             if (!state.isOverlayVisible) {
                 rootFrame?.visibility = View.GONE
-                outlineView?.visibility = View.GONE
+                outlineFrame?.visibility = View.GONE
                 return@post
             }
             if (!isAttached) {
@@ -208,9 +227,11 @@ class OcrOverlayManager(
     fun remove() {
         mainHandler.post {
             removePickerInternal()
-            outlineView?.let { v -> runCatching { windowManager.removeView(v) } }
-            outlineView = null
+            outlineFrame?.let { v -> runCatching { windowManager.removeView(v) } }
+            outlineFrame = null
             outlineLp = null
+            outlineGrip = null
+            outlineTag = null
             if (isAttached && rootFrame != null) {
                 runCatching { windowManager.removeView(rootFrame) }
             }
@@ -244,6 +265,7 @@ class OcrOverlayManager(
             x = s.overlayX.coerceIn(0, (screenW - widthPx).coerceAtLeast(0))
             y = s.overlayY.coerceIn(0, (screenH - heightPx).coerceAtLeast(0))
         }
+        applyEdgeToEdge(lp)
 
         val frame = FrameLayout(context).apply {
             background = createCardBackground(s.bgOpacity, s.tapThrough)
@@ -299,8 +321,6 @@ class OcrOverlayManager(
         header.addView(closeBtn)
         headerBar = header
 
-        // Bottom-anchored rolling subtitle area:
-        // newest line sits at bottom; previous lines shift UPWARD instead of vanishing!
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.BOTTOM
@@ -330,7 +350,6 @@ class OcrOverlayManager(
         resizeHandle = grip
         frame.addView(grip)
 
-        // Drag grip to resize width AND height live!
         var rStartW = 0
         var rStartH = 0
         var rTouchX = 0f
@@ -372,7 +391,6 @@ class OcrOverlayManager(
             }
         }
 
-        // Drag body to move overlay anywhere
         var startX = 0
         var startY = 0
         var touchX = 0f
@@ -418,46 +436,190 @@ class OcrOverlayManager(
         }
     }
 
+    /**
+     * Dashed cyan OCR watch box — NOW directly movable AND resizable by dragging!
+     * Uses exact real-screen origin (FLAG_LAYOUT_IN_SCREEN | FLAG_LAYOUT_NO_LIMITS + shortEdges cutout)
+     * so what you see inside the dashed box is EXACTLY what ImageReader crops!
+     */
+    @SuppressLint("ClickableViewAccessibility")
     private fun updateOutline(state: SessionState, s: CmasterSettings) {
         val reg = if (isLandscape()) s.landscapeRegion else s.portraitRegion
-        val show = state.isRunning && state.isOverlayVisible && s.showOcrBox && !s.tapThrough && reg != null && pickerView == null
+        val show = state.isRunning && state.isOverlayVisible && s.showOcrBox && reg != null && pickerView == null
         if (!show || reg == null || !Settings.canDrawOverlays(context)) {
-            outlineView?.visibility = View.GONE
+            outlineFrame?.visibility = View.GONE
             return
         }
 
         val (sw, sh) = getRealScreenSize()
-        val x = (reg.rx * sw).roundToInt().coerceIn(0, sw - 20)
-        val y = (reg.ry * sh).roundToInt().coerceIn(0, sh - 20)
-        val w = (reg.rw * sw).roundToInt().coerceIn(20, sw - x)
-        val h = (reg.rh * sh).roundToInt().coerceIn(20, sh - y)
+        val x = (reg.rx * sw).roundToInt().coerceIn(0, (sw - 40).coerceAtLeast(0))
+        val y = (reg.ry * sh).roundToInt().coerceIn(0, (sh - 30).coerceAtLeast(0))
+        val w = (reg.rw * sw).roundToInt().coerceIn(40, (sw - x).coerceAtLeast(40))
+        val h = (reg.rh * sh).roundToInt().coerceIn(30, (sh - y).coerceAtLeast(30))
 
-        if (outlineView == null) {
-            val view = DashedBoxView(context)
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        if (s.tapThrough) {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+
+        if (outlineFrame == null) {
+            val container = FrameLayout(context)
+            val borderView = DashedBoxView(context)
+            container.addView(
+                borderView,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            )
+
+            // Tiny corner tag "OCR" so user recognizes the movable capture box immediately
+            val tag = TextView(context).apply {
+                text = "OCR ⤢"
+                setTextColor(Color.parseColor("#67E8F9"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dpToPx(5), dpToPx(1), dpToPx(5), dpToPx(1))
+                background = GradientDrawable().apply {
+                    cornerRadius = dpToPx(4).toFloat()
+                    setColor(Color.argb(190, 10, 16, 30))
+                }
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    leftMargin = dpToPx(4)
+                    topMargin = dpToPx(2)
+                }
+            }
+            outlineTag = tag
+            container.addView(tag)
+
+            // Bottom-right resize grip on the OCR box itself
+            val grip = TextView(context).apply {
+                text = "◢"
+                setTextColor(Color.argb(230, 103, 232, 249))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(dpToPx(24), dpToPx(24)).apply {
+                    gravity = Gravity.BOTTOM or Gravity.END
+                }
+            }
+            outlineGrip = grip
+            container.addView(grip)
+
             val lp = WindowManager.LayoutParams(
                 w, h,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                flags,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 this.x = x
                 this.y = y
             }
-            outlineView = view
+            applyEdgeToEdge(lp)
+
+            // Drag dashed box body to MOVE the OCR crop region live!
+            var dStartX = 0
+            var dStartY = 0
+            var dRawX = 0f
+            var dRawY = 0f
+            container.setOnTouchListener { _, event ->
+                if (lastSettings.tapThrough) return@setOnTouchListener false
+                val curLp = outlineLp ?: return@setOnTouchListener false
+                val (cw, ch) = getRealScreenSize()
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        dStartX = curLp.x
+                        dStartY = curLp.y
+                        dRawX = event.rawX
+                        dRawY = event.rawY
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = (event.rawX - dRawX).roundToInt()
+                        val dy = (event.rawY - dRawY).roundToInt()
+                        curLp.x = (dStartX + dx).coerceIn(0, (cw - curLp.width).coerceAtLeast(0))
+                        curLp.y = (dStartY + dy).coerceIn(0, (ch - curLp.height).coerceAtLeast(0))
+                        runCatching { windowManager.updateViewLayout(container, curLp) }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        persistOutlineRegion(curLp, cw, ch)
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            // Drag bottom-right corner grip on dashed box to RESIZE the OCR crop region live!
+            var gStartW = 0
+            var gStartH = 0
+            var gRawX = 0f
+            var gRawY = 0f
+            grip.setOnTouchListener { _, event ->
+                if (lastSettings.tapThrough) return@setOnTouchListener false
+                val curLp = outlineLp ?: return@setOnTouchListener false
+                val (cw, ch) = getRealScreenSize()
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        gStartW = curLp.width
+                        gStartH = curLp.height
+                        gRawX = event.rawX
+                        gRawY = event.rawY
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dw = (event.rawX - gRawX).roundToInt()
+                        val dh = (event.rawY - gRawY).roundToInt()
+                        val minW = dpToPx(50)
+                        val minH = dpToPx(24)
+                        curLp.width = (gStartW + dw).coerceIn(minW, (cw - curLp.x).coerceAtLeast(minW))
+                        curLp.height = (gStartH + dh).coerceIn(minH, (ch - curLp.y).coerceAtLeast(minH))
+                        runCatching { windowManager.updateViewLayout(container, curLp) }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        persistOutlineRegion(curLp, cw, ch)
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            outlineFrame = container
             outlineLp = lp
-            runCatching { windowManager.addView(view, lp) }
+            runCatching { windowManager.addView(container, lp) }
         } else {
             val lp = outlineLp ?: return
-            val v = outlineView ?: return
+            val v = outlineFrame ?: return
             v.visibility = View.VISIBLE
+            outlineGrip?.visibility = if (s.tapThrough) View.GONE else View.VISIBLE
+            outlineTag?.visibility = if (s.tapThrough) View.GONE else View.VISIBLE
+            val baseFlags = if (s.tapThrough) {
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            } else {
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            }
+            lp.flags = baseFlags
+            applyEdgeToEdge(lp)
             if (lp.x != x || lp.y != y || lp.width != w || lp.height != h) {
                 lp.x = x; lp.y = y; lp.width = w; lp.height = h
-                runCatching { windowManager.updateViewLayout(v, lp) }
             }
+            runCatching { windowManager.updateViewLayout(v, lp) }
         }
+    }
+
+    private fun persistOutlineRegion(lp: WindowManager.LayoutParams, screenW: Int, screenH: Int) {
+        val landscape = isLandscape()
+        val region = OcrRegion(
+            rx = (lp.x.toFloat() / screenW).coerceIn(0f, 0.98f),
+            ry = (lp.y.toFloat() / screenH).coerceIn(0f, 0.98f),
+            rw = (lp.width.toFloat() / screenW).coerceIn(0.05f, 1f),
+            rh = (lp.height.toFloat() / screenH).coerceIn(0.03f, 0.8f)
+        )
+        SettingsRepository.update { cur ->
+            if (landscape) cur.copy(landscapeRegion = region) else cur.copy(portraitRegion = region)
+        }
+        onRegionSelected(region, landscape)
     }
 
     private fun applyWindowFlags(settings: CmasterSettings) {
@@ -466,12 +628,15 @@ class OcrOverlayManager(
         val (sw, sh) = getRealScreenSize()
         val targetWidth = dpToPx(settings.overlayWidthDp).coerceAtMost(sw - dpToPx(12))
         val targetHeight = dpToPx(settings.overlayHeightDp).coerceAtMost(sh - dpToPx(24))
-        val targetFlags = buildFlags(settings.tapThrough)
+        val targetFlags = buildFlags(settings.tapThrough) or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
 
         if (lp.flags != targetFlags || lp.width != targetWidth || lp.height != targetHeight) {
             lp.flags = targetFlags
             lp.width = targetWidth
             lp.height = targetHeight
+            applyEdgeToEdge(lp)
             lp.x = lp.x.coerceIn(0, (sw - lp.width).coerceAtLeast(0))
             lp.y = lp.y.coerceIn(0, (sh - lp.height).coerceAtLeast(0))
             runCatching { windowManager.updateViewLayout(rv, lp) }
@@ -514,7 +679,6 @@ class OcrOverlayManager(
         val origColor = parseColorSafe(s.originalColorHex, SubtitleColorPreset.WHITE.argb)
         val transColor = parseColorSafe(s.translationColorHex, SubtitleColorPreset.ORANGE.argb)
 
-        // Oldest lines at top (gently dimmed), newest line crisp at bottom!
         lines.forEachIndexed { idx, entry ->
             val distanceFromBottom = lines.lastIndex - idx
             val alpha = when (distanceFromBottom) {
@@ -526,19 +690,9 @@ class OcrOverlayManager(
             val showOrig = (s.displayMode == DisplayMode.BOTH || s.displayMode == DisplayMode.ORIGINAL) && entry.originalText.isNotBlank()
             val showTrans = (s.displayMode == DisplayMode.BOTH || s.displayMode == DisplayMode.TRANSLATION) && entry.translatedText.isNotBlank()
 
-            if (showOrig) {
-                content.addView(
-                    makeSubtitleTextView(entry.originalText, origColor, s, isBold = false, alpha = alpha)
-                )
-            }
-            if (showTrans) {
-                content.addView(
-                    makeSubtitleTextView(entry.translatedText, transColor, s, isBold = true, alpha = alpha)
-                )
-            }
-            if (idx < lines.lastIndex) {
-                content.addView(spacerV(if (s.subtitleLayout == SubtitleLayout.BY_PHRASE) 5 else 7))
-            }
+            if (showOrig) content.addView(makeSubtitleTextView(entry.originalText, origColor, s, isBold = false, alpha = alpha))
+            if (showTrans) content.addView(makeSubtitleTextView(entry.translatedText, transColor, s, isBold = true, alpha = alpha))
+            if (idx < lines.lastIndex) content.addView(spacerV(if (s.subtitleLayout == SubtitleLayout.BY_PHRASE) 5 else 7))
         }
     }
 
@@ -613,18 +767,26 @@ class OcrOverlayManager(
     private class DashedBoxView(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = Color.argb(200, 103, 232, 249)
-            strokeWidth = 3f
+            color = Color.argb(220, 103, 232, 249)
+            strokeWidth = 3.5f
             pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
+        }
+        private val bgPaint = Paint().apply {
+            color = Color.argb(18, 56, 189, 248)
         }
         private val rect = RectF()
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             rect.set(2f, 2f, width - 2f, height - 2f)
+            canvas.drawRoundRect(rect, 10f, 10f, bgPaint)
             canvas.drawRoundRect(rect, 10f, 10f, paint)
         }
     }
 
+    /**
+     * Full-screen interactive drag-to-select rectangle overlay.
+     * Uses rawX / rawY for pixel-exact alignment with ImageReader & WindowManager!
+     */
     @SuppressLint("ClickableViewAccessibility")
     private class RegionPickerView(
         context: Context,
@@ -638,9 +800,11 @@ class OcrOverlayManager(
             strokeWidth = 5f
         }
         private val fillPaint = Paint().apply { color = Color.argb(42, 56, 189, 248) }
-        private val rect = RectF()
-        private var startX = 0f
-        private var startY = 0f
+        private val drawRect = RectF()
+        private var startRawX = 0f
+        private var startRawY = 0f
+        private var startLocalX = 0f
+        private var startLocalY = 0f
         private var drawing = false
 
         init {
@@ -681,7 +845,7 @@ class OcrOverlayManager(
                 topBar,
                 LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                     gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                    topMargin = (36 * density).roundToInt()
+                    topMargin = (56 * density).roundToInt()
                 }
             )
         }
@@ -690,30 +854,43 @@ class OcrOverlayManager(
             super.onDraw(canvas)
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimPaint)
             if (drawing) {
-                canvas.drawRoundRect(rect, 10f, 10f, fillPaint)
-                canvas.drawRoundRect(rect, 10f, 10f, borderPaint)
+                canvas.drawRoundRect(drawRect, 10f, 10f, fillPaint)
+                canvas.drawRoundRect(drawRect, 10f, 10f, borderPaint)
             }
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    startX = event.x
-                    startY = event.y
-                    rect.set(startX, startY, startX, startY)
+                    startRawX = event.rawX
+                    startRawY = event.rawY
+                    startLocalX = event.x
+                    startLocalY = event.y
+                    drawRect.set(startLocalX, startLocalY, startLocalX, startLocalY)
                     drawing = true
                     invalidate()
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    rect.set(min(startX, event.x), min(startY, event.y), max(startX, event.x), max(startY, event.y))
+                    drawRect.set(
+                        min(startLocalX, event.x),
+                        min(startLocalY, event.y),
+                        max(startLocalX, event.x),
+                        max(startLocalY, event.y)
+                    )
                     invalidate()
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (drawing) {
                         drawing = false
-                        onConfirmed(rect.left, rect.top, rect.right, rect.bottom)
+                        // Pass TRUE screen-absolute rawX / rawY so status bar never shifts the box!
+                        onConfirmed(
+                            min(startRawX, event.rawX),
+                            min(startRawY, event.rawY),
+                            max(startRawX, event.rawX),
+                            max(startRawY, event.rawY)
+                        )
                     }
                     return true
                 }
