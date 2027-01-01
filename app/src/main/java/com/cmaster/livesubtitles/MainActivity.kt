@@ -15,67 +15,56 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import com.cmaster.livesubtitles.data.AudioSource
+import androidx.lifecycle.lifecycleScope
 import com.cmaster.livesubtitles.data.SessionBus
 import com.cmaster.livesubtitles.data.SettingsRepository
-import com.cmaster.livesubtitles.engine.TtsSpeaker
-import com.cmaster.livesubtitles.service.LiveSubtitleService
-import com.cmaster.livesubtitles.ui.InfoDialog
-import com.cmaster.livesubtitles.ui.InfoTopic
-import com.cmaster.livesubtitles.ui.LanguagePickerSheet
+import com.cmaster.livesubtitles.ocr.LocalTranslatorEngine
+import com.cmaster.livesubtitles.service.ScreenOcrService
 import com.cmaster.livesubtitles.ui.MainScreen
-import com.cmaster.livesubtitles.ui.PlansDialog
-import com.cmaster.livesubtitles.ui.SignInDialog
+import com.cmaster.livesubtitles.ui.ScriptPickerSheet
 import com.cmaster.livesubtitles.ui.SubtitleSettingsSheet
-import com.cmaster.livesubtitles.ui.SupportDialog
+import com.cmaster.livesubtitles.ui.TargetLanguageSheet
 import com.cmaster.livesubtitles.ui.TranscriptHistoryDialog
-import com.cmaster.livesubtitles.ui.TtsSettingsDialog
 import com.cmaster.livesubtitles.ui.theme.CmasterTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private var hasOverlayPermission = mutableStateOf(false)
-    private var pendingStartAfterPermission = false
-    private lateinit var previewTts: TtsSpeaker
+    private val modelChecker = LocalTranslatorEngine()
 
-    private val micPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        val micGranted = grants[Manifest.permission.RECORD_AUDIO] == true ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (micGranted && pendingStartAfterPermission) {
-            pendingStartAfterPermission = false
-            proceedToStartService()
-        } else if (!micGranted) {
-            pendingStartAfterPermission = false
-            Toast.makeText(this, "Microphone permission is required for live captions.", Toast.LENGTH_LONG).show()
-        }
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        launchScreenCaptureConsent()
     }
 
     private val mediaProjectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            launchSubtitleService(result.resultCode, result.data)
+            val intent = Intent(this, ScreenOcrService::class.java).apply {
+                action = ScreenOcrService.ACTION_START
+                putExtra(ScreenOcrService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(ScreenOcrService.EXTRA_PROJECTION_DATA, result.data)
+            }
+            ContextCompat.startForegroundService(this, intent)
         } else {
-            Toast.makeText(
-                this,
-                "Audio capture permission cancelled. Cmaster needs it to hear YouTube without pausing.",
-                Toast.LENGTH_LONG
-            ).show()
+            Toast.makeText(this, "Screen capture cancelled.", Toast.LENGTH_SHORT).show()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        previewTts = TtsSpeaker(this)
         refreshOverlayPermission()
 
         setContent {
@@ -85,56 +74,43 @@ class MainActivity : ComponentActivity() {
                 val overlayAllowed by hasOverlayPermission
 
                 var showSettings by remember { mutableStateOf(false) }
-                var showPlans by remember { mutableStateOf(false) }
+                var showScriptPicker by remember { mutableStateOf(false) }
+                var showTargetPicker by remember { mutableStateOf(false) }
                 var showHistory by remember { mutableStateOf(false) }
-                var showTtsDialog by remember { mutableStateOf(false) }
-                var showSignIn by remember { mutableStateOf(false) }
-                var showSupport by remember { mutableStateOf(false) }
-                var activeInfoTopic by remember { mutableStateOf<InfoTopic?>(null) }
-                var langPickerMode by remember { mutableStateOf<Boolean?>(null) } // true=source, false=target
+
+                LaunchedEffect(settings.sourceLangCode, settings.targetLangCode) {
+                    checkOfflinePack(settings.sourceLangCode, settings.targetLangCode)
+                }
 
                 MainScreen(
                     settings = settings,
                     session = session,
                     hasOverlayPermission = overlayAllowed,
-                    onSelectSource = { src ->
-                        SettingsRepository.update { it.copy(source = src) }
-                    },
-                    onToggleAdvanced = { v ->
-                        SettingsRepository.update { it.copy(advancedTranslator = v) }
-                    },
-                    onToggleSpeak = { v ->
-                        SettingsRepository.update { it.copy(speakTranslations = v) }
-                    },
-                    onToggleTapThrough = { v ->
-                        SettingsRepository.update { it.copy(tapThrough = v) }
-                    },
-                    onToggleOffline = { v ->
-                        SettingsRepository.update { it.copy(offlineMode = v) }
-                    },
+                    onToggleIgnorePinyin = { v -> SettingsRepository.update { it.copy(ignorePinyin = v) } },
+                    onToggleShowBox = { v -> SettingsRepository.update { it.copy(showOcrBox = v) } },
+                    onToggleTapThrough = { v -> SettingsRepository.update { it.copy(tapThrough = v) } },
+                    onToggleAutoClearBlank = { v -> SettingsRepository.update { it.copy(autoClearBlank = v) } },
                     onStartOrStop = {
                         if (session.isRunning) {
-                            stopSubtitleService()
+                            startService(Intent(this, ScreenOcrService::class.java).apply {
+                                action = ScreenOcrService.ACTION_STOP
+                            })
                         } else {
                             requestPermissionsAndStart()
                         }
                     },
-                    onOpenSettings = { showSettings = true },
-                    onOpenPlans = { showPlans = true },
-                    onOpenHistory = { showHistory = true },
-                    onOpenTtsSettings = { showTtsDialog = true },
-                    onOpenInfo = { activeInfoTopic = it },
-                    onOpenSourceLang = { langPickerMode = true },
-                    onOpenTargetLang = { langPickerMode = false },
-                    onSwapLanguages = {
-                        SettingsRepository.update { cur ->
-                            if (cur.sourceLangCode == "auto") {
-                                cur.copy(sourceLangCode = cur.targetLangCode, targetLangCode = "en")
-                            } else {
-                                cur.copy(sourceLangCode = cur.targetLangCode, targetLangCode = cur.sourceLangCode)
-                            }
-                        }
+                    onSelectBoxNow = {
+                        startService(Intent(this, ScreenOcrService::class.java).apply {
+                            action = ScreenOcrService.ACTION_SELECT_BOX
+                        })
                     },
+                    onDownloadPack = {
+                        downloadOfflinePack(settings.sourceLangCode, settings.targetLangCode)
+                    },
+                    onOpenSettings = { showSettings = true },
+                    onOpenHistory = { showHistory = true },
+                    onOpenSourceScript = { showScriptPicker = true },
+                    onOpenTargetLang = { showTargetPicker = true },
                     onRequestOverlayPermission = { openOverlayPermissionSettings() }
                 )
 
@@ -142,76 +118,38 @@ class MainActivity : ComponentActivity() {
                     SubtitleSettingsSheet(
                         settings = settings,
                         onUpdate = { transform -> SettingsRepository.update(transform) },
-                        onOpenSignIn = { showSignIn = true },
-                        onOpenSupport = { showSupport = true },
+                        onResetSavedBoxes = {
+                            SettingsRepository.update { it.copy(portraitRegion = null, landscapeRegion = null) }
+                            Toast.makeText(this, "Saved boxes cleared.", Toast.LENGTH_SHORT).show()
+                        },
                         onDismiss = { showSettings = false }
                     )
                 }
 
-                langPickerMode?.let { isSource ->
-                    LanguagePickerSheet(
-                        isSourcePicker = isSource,
-                        selectedSourceCode = settings.sourceLangCode,
-                        selectedTargetCode = settings.targetLangCode,
-                        onSelect = { code ->
-                            SettingsRepository.update { cur ->
-                                if (isSource) cur.copy(sourceLangCode = code)
-                                else cur.copy(targetLangCode = code)
+                if (showScriptPicker) {
+                    ScriptPickerSheet(
+                        selected = settings.sourceScript,
+                        onSelect = { script ->
+                            SettingsRepository.update {
+                                it.copy(sourceScript = script, sourceLangCode = script.translateCode)
                             }
                         },
-                        onSwap = {
-                            SettingsRepository.update { cur ->
-                                if (cur.sourceLangCode == "auto") {
-                                    cur.copy(sourceLangCode = cur.targetLangCode, targetLangCode = "en")
-                                } else {
-                                    cur.copy(sourceLangCode = cur.targetLangCode, targetLangCode = cur.sourceLangCode)
-                                }
-                            }
-                        },
-                        onDismiss = { langPickerMode = null }
+                        onDismiss = { showScriptPicker = false }
                     )
                 }
 
-                activeInfoTopic?.let { topic ->
-                    InfoDialog(topic = topic, onDismiss = { activeInfoTopic = null })
-                }
-
-                if (showTtsDialog) {
-                    TtsSettingsDialog(
-                        settings = settings,
-                        onUpdate = { transform -> SettingsRepository.update(transform) },
-                        onTestSpeak = {
-                            previewTts.speak(
-                                "Hello! This is Cmaster spoken translation.",
-                                settings.targetLangCode,
-                                settings.ttsRate,
-                                settings.ttsPitch
-                            )
-                        },
-                        onDismiss = { showTtsDialog = false }
+                if (showTargetPicker) {
+                    TargetLanguageSheet(
+                        selectedCode = settings.targetLangCode,
+                        onSelect = { code -> SettingsRepository.update { it.copy(targetLangCode = code) } },
+                        onDismiss = { showTargetPicker = false }
                     )
-                }
-
-                if (showPlans) {
-                    PlansDialog(settings = settings, onDismiss = { showPlans = false })
-                }
-
-                if (showSignIn) {
-                    SignInDialog(
-                        currentEmail = settings.signedInEmail,
-                        onSave = { mail -> SettingsRepository.update { it.copy(signedInEmail = mail) } },
-                        onDismiss = { showSignIn = false }
-                    )
-                }
-
-                if (showSupport) {
-                    SupportDialog(onDismiss = { showSupport = false })
                 }
 
                 if (showHistory) {
                     TranscriptHistoryDialog(
                         entries = session.entries,
-                        onClear = { SessionBus.clearCaptions() },
+                        onClear = { SessionBus.clearHistory() },
                         onDismiss = { showHistory = false }
                     )
                 }
@@ -225,8 +163,39 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        previewTts.release()
+        modelChecker.release()
         super.onDestroy()
+    }
+
+    private fun checkOfflinePack(src: String, tgt: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val ready = runCatching { modelChecker.areModelsDownloaded(src, tgt) }.getOrDefault(false)
+            SessionBus.update {
+                it.copy(
+                    isModelReady = ready,
+                    modelStatus = if (ready) "Offline pack ready" else "Pack download needed"
+                )
+            }
+        }
+    }
+
+    private fun downloadOfflinePack(src: String, tgt: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            SessionBus.update { it.copy(isDownloadingModel = true, errorBanner = null) }
+            runCatching {
+                modelChecker.ensureModelReady(src, tgt)
+            }.onSuccess {
+                SessionBus.update { it.copy(isDownloadingModel = false, isModelReady = true, errorBanner = null) }
+            }.onFailure { err ->
+                SessionBus.update {
+                    it.copy(
+                        isDownloadingModel = false,
+                        isModelReady = false,
+                        errorBanner = "Download failed: ${err.message?.take(60)}"
+                    )
+                }
+            }
+        }
     }
 
     private fun refreshOverlayPermission() {
@@ -234,69 +203,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openOverlayPermissionSettings() {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:$packageName")
-        )
-        runCatching { startActivity(intent) }
+        runCatching {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
     }
 
     private fun requestPermissionsAndStart() {
-        val needed = mutableListOf<String>()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.RECORD_AUDIO)
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Enable 'Display over other apps' first.", Toast.LENGTH_LONG).show()
+            openOverlayPermissionSettings()
+            return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            needed.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-
-        if (needed.isNotEmpty()) {
-            pendingStartAfterPermission = true
-            micPermissionLauncher.launch(needed.toTypedArray())
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
         }
-
-        proceedToStartService()
+        launchScreenCaptureConsent()
     }
 
-    private fun proceedToStartService() {
-        if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(
-                this,
-                "Grant 'Display over other apps' so Cmaster subtitles float above videos.",
-                Toast.LENGTH_LONG
-            ).show()
-            openOverlayPermissionSettings()
-        }
-
-        val settings = SettingsRepository.settings.value
-        if (settings.source == AudioSource.PHONE_AUDIO) {
-            // ALWAYS use MediaProjection + AudioPlaybackCapture for Phone Audio
-            // so YouTube/videos NEVER pause due to SpeechRecognizer AudioFocus theft!
-            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
-        } else {
-            launchSubtitleService(0, null)
-        }
-    }
-
-    private fun launchSubtitleService(resultCode: Int, projectionData: Intent?) {
-        val intent = Intent(this, LiveSubtitleService::class.java).apply {
-            action = LiveSubtitleService.ACTION_START
-            putExtra(LiveSubtitleService.EXTRA_RESULT_CODE, resultCode)
-            if (projectionData != null) {
-                putExtra(LiveSubtitleService.EXTRA_PROJECTION_DATA, projectionData)
-            }
-        }
-        ContextCompat.startForegroundService(this, intent)
-    }
-
-    private fun stopSubtitleService() {
-        val intent = Intent(this, LiveSubtitleService::class.java).apply {
-            action = LiveSubtitleService.ACTION_STOP
-        }
-        startService(intent)
+    private fun launchScreenCaptureConsent() {
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
     }
 }

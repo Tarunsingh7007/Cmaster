@@ -1,0 +1,627 @@
+package com.cmaster.livesubtitles.service
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.TextUtils
+import android.util.DisplayMetrics
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.cmaster.livesubtitles.data.CmasterSettings
+import com.cmaster.livesubtitles.data.DisplayMode
+import com.cmaster.livesubtitles.data.Languages
+import com.cmaster.livesubtitles.data.OcrRegion
+import com.cmaster.livesubtitles.data.SessionState
+import com.cmaster.livesubtitles.data.SettingsRepository
+import com.cmaster.livesubtitles.data.SubtitleAlign
+import com.cmaster.livesubtitles.data.SubtitleColorPreset
+import com.cmaster.livesubtitles.data.SubtitleFont
+import com.cmaster.livesubtitles.data.SubtitleLayout
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Manages:
+ * 1. Floating dual-subtitle overlay (drag, tap-through, live customization, latency badge)
+ * 2. Dashed cyan OCR region indicator box
+ * 3. Interactive full-screen drag-to-select subtitle box picker
+ */
+class OcrOverlayManager(
+    private val context: Context,
+    private val onStopRequested: () -> Unit,
+    private val onToggleTapThrough: () -> Unit,
+    private val onCycleDisplayMode: () -> Unit,
+    private val onCycleWidth: () -> Unit,
+    private val onRegionSelected: (OcrRegion, Boolean) -> Unit
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+    private var rootView: LinearLayout? = null
+    private var headerBar: LinearLayout? = null
+    private var badgeView: TextView? = null
+    private var modeChip: TextView? = null
+    private var lockChip: TextView? = null
+    private var contentContainer: LinearLayout? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+    private var isAttached = false
+
+    private var outlineView: DashedBoxView? = null
+    private var outlineLp: WindowManager.LayoutParams? = null
+
+    private var pickerView: View? = null
+
+    private var lastSettings: CmasterSettings = SettingsRepository.settings.value
+    private var lastState: SessionState = SessionState()
+
+    fun isLandscape(): Boolean {
+        return context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    }
+
+    fun getRealScreenSize(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(dm)
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
+    fun show() {
+        mainHandler.post {
+            if (!Settings.canDrawOverlays(context)) return@post
+            if (!isAttached) buildAndAttach() else rootView?.visibility = View.VISIBLE
+            updateOutline(lastState, lastSettings)
+            render(lastState, lastSettings)
+        }
+    }
+
+    fun showRegionPicker() {
+        mainHandler.post {
+            if (!Settings.canDrawOverlays(context)) return@post
+            removePickerInternal()
+            outlineView?.visibility = View.GONE
+
+            val (screenW, screenH) = getRealScreenSize()
+            val landscape = isLandscape()
+
+            val picker = RegionPickerView(
+                context = context,
+                onConfirmed = { left, top, right, bottom ->
+                    removePickerInternal()
+                    val w = right - left
+                    val h = bottom - top
+                    if (w >= dpToPx(36) && h >= dpToPx(18)) {
+                        val region = OcrRegion(
+                            rx = (left / screenW).coerceIn(0f, 0.98f),
+                            ry = (top / screenH).coerceIn(0f, 0.98f),
+                            rw = (w / screenW).coerceIn(0.05f, 1f),
+                            rh = (h / screenH).coerceIn(0.03f, 0.8f)
+                        )
+                        // Auto-position subtitle box cleanly ABOVE the drawn OCR box!
+                        val boxW = dpToPx(lastSettings.overlayWidthDp).coerceAtMost(screenW - dpToPx(16))
+                        val autoX = ((left + (w - boxW) / 2f).roundToInt()).coerceIn(dpToPx(8), (screenW - boxW - dpToPx(8)).coerceAtLeast(0))
+                        val autoY = if (top > dpToPx(110)) {
+                            (top - dpToPx(96)).roundToInt()
+                        } else {
+                            (bottom + dpToPx(12)).roundToInt().coerceAtMost((screenH - dpToPx(100)).coerceAtLeast(0))
+                        }
+                        SettingsRepository.update { cur ->
+                            if (landscape) {
+                                cur.copy(landscapeRegion = region, overlayX = autoX, overlayY = autoY)
+                            } else {
+                                cur.copy(portraitRegion = region, overlayX = autoX, overlayY = autoY)
+                            }
+                        }
+                        moveSubtitleOverlay(autoX, autoY)
+                        onRegionSelected(region, landscape)
+                    } else {
+                        updateOutline(lastState, lastSettings)
+                    }
+                },
+                onCancelled = {
+                    removePickerInternal()
+                    updateOutline(lastState, lastSettings)
+                }
+            )
+
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT
+            )
+
+            pickerView = picker
+            runCatching { windowManager.addView(picker, lp) }
+        }
+    }
+
+    private fun moveSubtitleOverlay(x: Int, y: Int) {
+        val lp = layoutParams ?: return
+        val rv = rootView ?: return
+        lp.x = x
+        lp.y = y
+        runCatching { windowManager.updateViewLayout(rv, lp) }
+    }
+
+    private fun removePickerInternal() {
+        pickerView?.let { v ->
+            runCatching { windowManager.removeView(v) }
+        }
+        pickerView = null
+    }
+
+    fun update(state: SessionState, settings: CmasterSettings) {
+        lastState = state
+        lastSettings = settings
+        mainHandler.post {
+            if (!state.isOverlayVisible) {
+                rootView?.visibility = View.GONE
+                outlineView?.visibility = View.GONE
+                return@post
+            }
+            if (!isAttached) {
+                if (Settings.canDrawOverlays(context) && state.isRunning) {
+                    buildAndAttach()
+                } else {
+                    return@post
+                }
+            }
+            rootView?.visibility = View.VISIBLE
+            applyWindowFlags(settings)
+            updateOutline(state, settings)
+            render(state, settings)
+        }
+    }
+
+    fun onOrientationChanged() {
+        mainHandler.post {
+            updateOutline(lastState, lastSettings)
+        }
+    }
+
+    fun remove() {
+        mainHandler.post {
+            removePickerInternal()
+            outlineView?.let { v -> runCatching { windowManager.removeView(v) } }
+            outlineView = null
+            outlineLp = null
+            if (isAttached && rootView != null) {
+                runCatching { windowManager.removeView(rootView) }
+            }
+            rootView = null
+            headerBar = null
+            contentContainer = null
+            badgeView = null
+            modeChip = null
+            lockChip = null
+            layoutParams = null
+            isAttached = false
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildAndAttach() {
+        val s = lastSettings
+        val (screenW, screenH) = getRealScreenSize()
+        val widthPx = dpToPx(s.overlayWidthDp).coerceAtMost(screenW - dpToPx(16))
+
+        val lp = WindowManager.LayoutParams(
+            widthPx,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            buildFlags(s.tapThrough),
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = s.overlayX.coerceIn(0, (screenW - widthPx).coerceAtLeast(0))
+            y = s.overlayY.coerceIn(0, (screenH - dpToPx(100)).coerceAtLeast(0))
+        }
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpToPx(12), dpToPx(8), dpToPx(12), dpToPx(10))
+            background = createCardBackground(s.bgOpacity, s.tapThrough)
+        }
+
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dpToPx(5))
+        }
+
+        val badge = TextView(context).apply {
+            text = "CM · OCR"
+            setTextColor(Color.parseColor("#67E8F9"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        badgeView = badge
+
+        val boxBtn = makeChipButton("⬚ Box") { showRegionPicker() }
+        val modeBtn = makeChipButton("Both") { onCycleDisplayMode() }
+        modeChip = modeBtn
+        val sizeBtn = makeChipButton("↔") { onCycleWidth() }
+        val lockBtn = makeChipButton(if (s.tapThrough) "\uD83D\uDD12" else "\uD83D\uDD13") { onToggleTapThrough() }
+        lockChip = lockBtn
+        val closeBtn = makeChipButton("✕") { onStopRequested() }.apply {
+            setTextColor(Color.parseColor("#FCA5A5"))
+        }
+
+        header.addView(badge)
+        header.addView(boxBtn)
+        header.addView(spacer(4))
+        header.addView(modeBtn)
+        header.addView(spacer(4))
+        header.addView(sizeBtn)
+        header.addView(spacer(4))
+        header.addView(lockBtn)
+        header.addView(spacer(4))
+        header.addView(closeBtn)
+        headerBar = header
+
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        contentContainer = content
+
+        container.addView(header)
+        container.addView(content)
+
+        var startX = 0
+        var startY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+
+        container.setOnTouchListener { _, event ->
+            if (lastSettings.tapThrough) return@setOnTouchListener false
+            val curLp = layoutParams ?: return@setOnTouchListener false
+            val (sw, sh) = getRealScreenSize()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = curLp.x
+                    startY = curLp.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - touchX).roundToInt()
+                    val dy = (event.rawY - touchY).roundToInt()
+                    if (abs(dx) > 4 || abs(dy) > 4) moved = true
+                    curLp.x = (startX + dx).coerceIn(0, (sw - curLp.width).coerceAtLeast(0))
+                    curLp.y = (startY + dy).coerceIn(0, (sh - dpToPx(64)).coerceAtLeast(0))
+                    runCatching { windowManager.updateViewLayout(container, curLp) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (moved) {
+                        SettingsRepository.update { it.copy(overlayX = curLp.x, overlayY = curLp.y) }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        layoutParams = lp
+        rootView = container
+        runCatching {
+            windowManager.addView(container, lp)
+            isAttached = true
+        }
+    }
+
+    private fun updateOutline(state: SessionState, s: CmasterSettings) {
+        val reg = if (isLandscape()) s.landscapeRegion else s.portraitRegion
+        val show = state.isRunning && state.isOverlayVisible && s.showOcrBox && !s.tapThrough && reg != null && pickerView == null
+        if (!show || reg == null || !Settings.canDrawOverlays(context)) {
+            outlineView?.visibility = View.GONE
+            return
+        }
+
+        val (sw, sh) = getRealScreenSize()
+        val x = (reg.rx * sw).roundToInt().coerceIn(0, sw - 20)
+        val y = (reg.ry * sh).roundToInt().coerceIn(0, sh - 20)
+        val w = (reg.rw * sw).roundToInt().coerceIn(20, sw - x)
+        val h = (reg.rh * sh).roundToInt().coerceIn(20, sh - y)
+
+        if (outlineView == null) {
+            val view = DashedBoxView(context)
+            val lp = WindowManager.LayoutParams(
+                w, h,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                this.x = x
+                this.y = y
+            }
+            outlineView = view
+            outlineLp = lp
+            runCatching { windowManager.addView(view, lp) }
+        } else {
+            val lp = outlineLp ?: return
+            val v = outlineView ?: return
+            v.visibility = View.VISIBLE
+            if (lp.x != x || lp.y != y || lp.width != w || lp.height != h) {
+                lp.x = x; lp.y = y; lp.width = w; lp.height = h
+                runCatching { windowManager.updateViewLayout(v, lp) }
+            }
+        }
+    }
+
+    private fun applyWindowFlags(settings: CmasterSettings) {
+        val lp = layoutParams ?: return
+        val rv = rootView ?: return
+        val (sw, _) = getRealScreenSize()
+        val targetWidth = dpToPx(settings.overlayWidthDp).coerceAtMost(sw - dpToPx(16))
+        val targetFlags = buildFlags(settings.tapThrough)
+
+        if (lp.flags != targetFlags || lp.width != targetWidth) {
+            lp.flags = targetFlags
+            lp.width = targetWidth
+            lp.x = lp.x.coerceIn(0, (sw - lp.width).coerceAtLeast(0))
+            runCatching { windowManager.updateViewLayout(rv, lp) }
+        }
+        rv.background = createCardBackground(settings.bgOpacity, settings.tapThrough)
+        headerBar?.visibility = if (settings.tapThrough) View.GONE else View.VISIBLE
+        lockChip?.text = if (settings.tapThrough) "\uD83D\uDD12" else "\uD83D\uDD13"
+    }
+
+    private fun buildFlags(tapThrough: Boolean): Int {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (tapThrough) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        return flags
+    }
+
+    private fun render(state: SessionState, s: CmasterSettings) {
+        val content = contentContainer ?: return
+        val tgtCode = Languages.byCode(s.targetLangCode).code.uppercase()
+        val srcCode = s.sourceLangCode.uppercase()
+        val msPart = if (state.lastLatencyMs > 0) " · ${state.lastLatencyMs}ms" else ""
+        badgeView?.text = "CM · $srcCode → $tgtCode$msPart"
+        modeChip?.text = when (s.displayMode) {
+            DisplayMode.BOTH -> "Both"
+            DisplayMode.ORIGINAL -> "Orig"
+            DisplayMode.TRANSLATION -> "Trans"
+        }
+
+        content.removeAllViews()
+
+        val orig = state.currentOriginal.trim()
+        val trans = state.currentTranslation.trim()
+
+        if (orig.isEmpty() && trans.isEmpty()) {
+            val msg = state.errorBanner ?: state.statusText.ifBlank { "Watching subtitle box…" }
+            content.addView(makeSubtitleTextView(msg, Color.parseColor("#CBD5E1"), s, isBold = false))
+            return
+        }
+
+        val origColor = parseColorSafe(s.originalColorHex, SubtitleColorPreset.WHITE.argb)
+        val transColor = parseColorSafe(s.translationColorHex, SubtitleColorPreset.ORANGE.argb)
+
+        val showOrig = (s.displayMode == DisplayMode.BOTH || s.displayMode == DisplayMode.ORIGINAL) && orig.isNotEmpty()
+        val showTrans = (s.displayMode == DisplayMode.BOTH || s.displayMode == DisplayMode.TRANSLATION) && trans.isNotEmpty()
+
+        if (showOrig) content.addView(makeSubtitleTextView(orig, origColor, s, isBold = false))
+        if (showOrig && showTrans) content.addView(spacerV(if (s.subtitleLayout == SubtitleLayout.BY_PHRASE) 2 else 4))
+        if (showTrans) content.addView(makeSubtitleTextView(trans, transColor, s, isBold = true))
+    }
+
+    private fun makeSubtitleTextView(
+        text: String,
+        color: Int,
+        settings: CmasterSettings,
+        isBold: Boolean
+    ): TextView {
+        val base = when (settings.font) {
+            SubtitleFont.SYSTEM -> Typeface.DEFAULT
+            SubtitleFont.SANS_SERIF -> Typeface.SANS_SERIF
+            SubtitleFont.SERIF -> Typeface.SERIF
+            SubtitleFont.MONOSPACE -> Typeface.MONOSPACE
+        }
+        return TextView(context).apply {
+            this.text = text
+            setTextColor(color)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, settings.fontSizePx.toFloat())
+            typeface = if (isBold) Typeface.create(base, Typeface.BOLD) else base
+            gravity = if (settings.alignment == SubtitleAlign.CENTER) Gravity.CENTER_HORIZONTAL else Gravity.START
+            maxLines = settings.maxLines
+            ellipsize = TextUtils.TruncateAt.END
+            setShadowLayer(4f, 0f, 1.5f, Color.argb(220, 0, 0, 0))
+            setLineSpacing(dpToPx(1).toFloat(), 1.08f)
+        }
+    }
+
+    private fun createCardBackground(opacityPercent: Int, tapThrough: Boolean): GradientDrawable {
+        val alpha = ((opacityPercent.coerceIn(0, 100) / 100f) * 240).roundToInt()
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpToPx(14).toFloat()
+            setColor(Color.argb(alpha, 12, 16, 30))
+            if (!tapThrough && alpha > 20) {
+                setStroke(dpToPx(1), Color.argb(125, 103, 232, 249))
+            }
+        }
+    }
+
+    private fun makeChipButton(label: String, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dpToPx(7), dpToPx(2), dpToPx(7), dpToPx(2))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpToPx(8).toFloat()
+                setColor(Color.argb(145, 30, 41, 70))
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun spacer(dp: Int): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(dpToPx(dp), 1)
+    }
+
+    private fun spacerV(dp: Int): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(1, dpToPx(dp))
+    }
+
+    private fun dpToPx(dp: Int): Int = (dp * context.resources.displayMetrics.density).roundToInt()
+
+    private fun parseColorSafe(hex: String, fallback: Int): Int =
+        runCatching { Color.parseColor(hex) }.getOrDefault(fallback)
+
+    /** Subtle dashed cyan box showing the active OCR watch area. */
+    private class DashedBoxView(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.argb(200, 103, 232, 249)
+            strokeWidth = 3f
+            pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
+        }
+        private val rect = RectF()
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            rect.set(2f, 2f, width - 2f, height - 2f)
+            canvas.drawRoundRect(rect, 10f, 10f, paint)
+        }
+    }
+
+    /** Full-screen interactive drag-to-select rectangle overlay. */
+    @SuppressLint("ClickableViewAccessibility")
+    private class RegionPickerView(
+        context: Context,
+        private val onConfirmed: (Float, Float, Float, Float) -> Unit,
+        private val onCancelled: () -> Unit
+    ) : FrameLayout(context) {
+        private val dimPaint = Paint().apply { color = Color.argb(115, 5, 8, 18) }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.parseColor("#38BDF8")
+            strokeWidth = 5f
+        }
+        private val fillPaint = Paint().apply { color = Color.argb(42, 56, 189, 248) }
+        private val rect = RectF()
+        private var startX = 0f
+        private var startY = 0f
+        private var drawing = false
+
+        init {
+            setWillNotDraw(false)
+            val density = context.resources.displayMetrics.density
+            val hint = TextView(context).apply {
+                text = "Drag a box over the video subtitles"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding((18 * density).roundToInt(), (10 * density).roundToInt(), (18 * density).roundToInt(), (10 * density).roundToInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 24 * density
+                    setColor(Color.argb(235, 14, 21, 41))
+                    setStroke((1.5f * density).roundToInt(), Color.parseColor("#38BDF8"))
+                }
+            }
+            val cancelBtn = TextView(context).apply {
+                text = "Cancel"
+                setTextColor(Color.parseColor("#FCA5A5"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding((16 * density).roundToInt(), (8 * density).roundToInt(), (16 * density).roundToInt(), (8 * density).roundToInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 20 * density
+                    setColor(Color.argb(220, 30, 41, 70))
+                }
+                setOnClickListener { onCancelled() }
+            }
+            val topBar = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(hint)
+                addView(View(context).apply { layoutParams = LinearLayout.LayoutParams((10 * density).roundToInt(), 1) })
+                addView(cancelBtn)
+            }
+            addView(
+                topBar,
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    topMargin = (36 * density).roundToInt()
+                }
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimPaint)
+            if (drawing) {
+                canvas.drawRoundRect(rect, 10f, 10f, fillPaint)
+                canvas.drawRoundRect(rect, 10f, 10f, borderPaint)
+            }
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = event.x
+                    startY = event.y
+                    rect.set(startX, startY, startX, startY)
+                    drawing = true
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    rect.set(min(startX, event.x), min(startY, event.y), max(startX, event.x), max(startY, event.y))
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (drawing) {
+                        drawing = false
+                        onConfirmed(rect.left, rect.top, rect.right, rect.bottom)
+                    }
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+    }
+}

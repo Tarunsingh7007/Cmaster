@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 object SettingsRepository {
-    private const val PREFS_NAME = "cmaster_prefs"
+    private const val PREFS_NAME = "cmaster_ocr_prefs"
     private lateinit var prefs: SharedPreferences
 
     private val _settings = MutableStateFlow(CmasterSettings())
@@ -29,64 +29,49 @@ object SettingsRepository {
     private fun load(): CmasterSettings {
         if (!::prefs.isInitialized) return CmasterSettings()
         return CmasterSettings(
-            source = safeEnum(prefs.getString("source", null), AudioSource.PHONE_AUDIO),
-            sourceLangCode = prefs.getString("sourceLangCode", "auto") ?: "auto",
+            sourceScript = safeEnum(prefs.getString("sourceScript", null), OcrScript.CHINESE),
+            sourceLangCode = prefs.getString("sourceLangCode", "zh") ?: "zh",
             targetLangCode = prefs.getString("targetLangCode", "en") ?: "en",
-            interfaceLangCode = prefs.getString("interfaceLangCode", "en") ?: "en",
-            advancedTranslator = prefs.getBoolean("advancedTranslator", true),
-            speakTranslations = prefs.getBoolean("speakTranslations", false),
+            ignorePinyin = prefs.getBoolean("ignorePinyin", true),
+            showOcrBox = prefs.getBoolean("showOcrBox", true),
             tapThrough = prefs.getBoolean("tapThrough", false),
-            offlineMode = prefs.getBoolean("offlineMode", false),
+            autoClearBlank = prefs.getBoolean("autoClearBlank", true),
+            ocrSensitivityPct = prefs.getInt("ocrSensitivityPct", 4).coerceIn(1, 25),
+            ocrSpeed = safeEnum(prefs.getString("ocrSpeed", null), OcrSpeed.FAST),
+            portraitRegion = loadRegion("portrait"),
+            landscapeRegion = loadRegion("landscape"),
             displayMode = safeEnum(prefs.getString("displayMode", null), DisplayMode.BOTH),
             subtitleLayout = safeEnum(prefs.getString("subtitleLayout", null), SubtitleLayout.BLOCKS),
-            showSpeaker = prefs.getBoolean("showSpeaker", false),
             originalColorHex = prefs.getString("originalColorHex", SubtitleColorPreset.WHITE.hex)
                 ?: SubtitleColorPreset.WHITE.hex,
             translationColorHex = prefs.getString("translationColorHex", SubtitleColorPreset.ORANGE.hex)
                 ?: SubtitleColorPreset.ORANGE.hex,
-            alignment = safeEnum(prefs.getString("alignment", null), SubtitleAlign.LEFT),
+            alignment = safeEnum(prefs.getString("alignment", null), SubtitleAlign.CENTER),
             font = safeEnum(prefs.getString("font", null), SubtitleFont.SYSTEM),
-            fontSizePx = prefs.getInt("fontSizePx", 17).coerceIn(12, 34),
+            fontSizePx = prefs.getInt("fontSizePx", 18).coerceIn(12, 34),
             maxLines = prefs.getInt("maxLines", 3).coerceIn(1, 6),
             bgOpacity = prefs.getInt("bgOpacity", 82).coerceIn(0, 100),
-            autoClearSeconds = prefs.getInt("autoClearSeconds", 8).coerceIn(0, 30),
-            ttsRate = prefs.getFloat("ttsRate", 1.0f).coerceIn(0.5f, 2.0f),
-            ttsPitch = prefs.getFloat("ttsPitch", 1.0f).coerceIn(0.5f, 2.0f),
-            translationProvider = safeEnum(
-                prefs.getString("translationProvider", null),
-                TranslationProvider.FREE_WEB
-            ),
-            phoneAudioSttMode = safeEnum(
-                prefs.getString("phoneAudioSttMode", null),
-                PhoneAudioSttMode.GEMINI_AUDIO
-            ),
-            geminiApiKey = prefs.getString("geminiApiKey", "") ?: "",
-            groqApiKey = prefs.getString("groqApiKey", "") ?: "",
-            openAiApiKey = prefs.getString("openAiApiKey", "") ?: "",
-            deepLApiKey = prefs.getString("deepLApiKey", "") ?: "",
+            autoClearSeconds = prefs.getInt("autoClearSeconds", 6).coerceIn(0, 30),
             overlayX = prefs.getInt("overlayX", 24),
-            overlayY = prefs.getInt("overlayY", 110),
-            overlayWidthDp = prefs.getInt("overlayWidthDp", 328).coerceIn(220, 420),
-            freeMinutesRemaining = prefs.getInt("freeMinutesRemaining", 999),
-            unlimitedMode = prefs.getBoolean("unlimitedMode", true),
-            signedInEmail = prefs.getString("signedInEmail", "") ?: ""
+            overlayY = prefs.getInt("overlayY", 180),
+            overlayWidthDp = prefs.getInt("overlayWidthDp", 328).coerceIn(220, 460)
         )
     }
 
     private fun save(s: CmasterSettings) {
         if (!::prefs.isInitialized) return
-        prefs.edit()
-            .putString("source", s.source.name)
+        val editor = prefs.edit()
+            .putString("sourceScript", s.sourceScript.name)
             .putString("sourceLangCode", s.sourceLangCode)
             .putString("targetLangCode", s.targetLangCode)
-            .putString("interfaceLangCode", s.interfaceLangCode)
-            .putBoolean("advancedTranslator", s.advancedTranslator)
-            .putBoolean("speakTranslations", s.speakTranslations)
+            .putBoolean("ignorePinyin", s.ignorePinyin)
+            .putBoolean("showOcrBox", s.showOcrBox)
             .putBoolean("tapThrough", s.tapThrough)
-            .putBoolean("offlineMode", s.offlineMode)
+            .putBoolean("autoClearBlank", s.autoClearBlank)
+            .putInt("ocrSensitivityPct", s.ocrSensitivityPct)
+            .putString("ocrSpeed", s.ocrSpeed.name)
             .putString("displayMode", s.displayMode.name)
             .putString("subtitleLayout", s.subtitleLayout.name)
-            .putBoolean("showSpeaker", s.showSpeaker)
             .putString("originalColorHex", s.originalColorHex)
             .putString("translationColorHex", s.translationColorHex)
             .putString("alignment", s.alignment.name)
@@ -95,21 +80,35 @@ object SettingsRepository {
             .putInt("maxLines", s.maxLines)
             .putInt("bgOpacity", s.bgOpacity)
             .putInt("autoClearSeconds", s.autoClearSeconds)
-            .putFloat("ttsRate", s.ttsRate)
-            .putFloat("ttsPitch", s.ttsPitch)
-            .putString("translationProvider", s.translationProvider.name)
-            .putString("phoneAudioSttMode", s.phoneAudioSttMode.name)
-            .putString("geminiApiKey", s.geminiApiKey)
-            .putString("groqApiKey", s.groqApiKey)
-            .putString("openAiApiKey", s.openAiApiKey)
-            .putString("deepLApiKey", s.deepLApiKey)
             .putInt("overlayX", s.overlayX)
             .putInt("overlayY", s.overlayY)
             .putInt("overlayWidthDp", s.overlayWidthDp)
-            .putInt("freeMinutesRemaining", s.freeMinutesRemaining)
-            .putBoolean("unlimitedMode", s.unlimitedMode)
-            .putString("signedInEmail", s.signedInEmail)
-            .apply()
+
+        saveRegion(editor, "portrait", s.portraitRegion)
+        saveRegion(editor, "landscape", s.landscapeRegion)
+        editor.apply()
+    }
+
+    private fun loadRegion(prefix: String): OcrRegion? {
+        if (!prefs.getBoolean("${prefix}_set", false)) return null
+        return OcrRegion(
+            rx = prefs.getFloat("${prefix}_rx", 0.05f),
+            ry = prefs.getFloat("${prefix}_ry", 0.7f),
+            rw = prefs.getFloat("${prefix}_rw", 0.9f),
+            rh = prefs.getFloat("${prefix}_rh", 0.14f)
+        )
+    }
+
+    private fun saveRegion(editor: SharedPreferences.Editor, prefix: String, r: OcrRegion?) {
+        if (r == null) {
+            editor.putBoolean("${prefix}_set", false)
+        } else {
+            editor.putBoolean("${prefix}_set", true)
+                .putFloat("${prefix}_rx", r.rx)
+                .putFloat("${prefix}_ry", r.ry)
+                .putFloat("${prefix}_rw", r.rw)
+                .putFloat("${prefix}_rh", r.rh)
+        }
     }
 
     private inline fun <reified T : Enum<T>> safeEnum(name: String?, fallback: T): T {
@@ -126,25 +125,33 @@ object SessionBus {
         _state.update(transform)
     }
 
-    fun addFinalEntry(entry: SubtitleEntry, maxHistory: Int = 80) {
+    fun showSubtitle(original: String, translation: String, latencyMs: Long) {
         _state.update { cur ->
-            val updated = (cur.entries + entry).takeLast(maxHistory)
+            val entry = SubtitleEntry(
+                originalText = original,
+                translatedText = translation,
+                latencyMs = latencyMs
+            )
             cur.copy(
-                entries = updated,
-                partialOriginal = "",
-                partialTranslation = "",
-                detectedSourceLang = entry.detectedLang.ifBlank { cur.detectedSourceLang }
+                currentOriginal = original,
+                currentTranslation = translation,
+                lastLatencyMs = latencyMs,
+                entries = (cur.entries + entry).takeLast(80),
+                errorBanner = null,
+                statusText = "⚡ ${latencyMs}ms"
             )
         }
     }
 
-    fun clearCaptions() {
+    fun clearCurrent() {
         _state.update {
-            it.copy(
-                entries = emptyList(),
-                partialOriginal = "",
-                partialTranslation = ""
-            )
+            it.copy(currentOriginal = "", currentTranslation = "")
+        }
+    }
+
+    fun clearHistory() {
+        _state.update {
+            it.copy(entries = emptyList(), currentOriginal = "", currentTranslation = "")
         }
     }
 }

@@ -1,5 +1,9 @@
 package com.cmaster.livesubtitles.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,22 +16,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,96 +45,124 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.cmaster.livesubtitles.data.LanguageItem
 import com.cmaster.livesubtitles.data.Languages
+import com.cmaster.livesubtitles.data.OcrScript
+import com.cmaster.livesubtitles.data.SubtitleEntry
 import com.cmaster.livesubtitles.ui.theme.CmasterColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LanguagePickerSheet(
-    isSourcePicker: Boolean,
-    selectedSourceCode: String,
-    selectedTargetCode: String,
+fun ScriptPickerSheet(
+    selected: OcrScript,
+    onSelect: (OcrScript) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = CmasterColors.SurfaceSheet
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "OCR Subtitle Script",
+                color = CmasterColors.TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "All 5 scripts are bundled offline — zero download needed.",
+                color = CmasterColors.TextSecondary,
+                fontSize = 13.sp
+            )
+            OcrScript.entries.forEach { script ->
+                val active = script == selected
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (active) Color(0xFF192E5E) else CmasterColors.SurfaceCardAlt)
+                        .border(1.dp, if (active) CmasterColors.GlowBright else CmasterColors.BorderSubtle, RoundedCornerShape(14.dp))
+                        .clickable {
+                            onSelect(script)
+                            onDismiss()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(script.flag, fontSize = 22.sp)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = script.label,
+                        color = CmasterColors.TextPrimary,
+                        fontSize = 15.5.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TargetLanguageSheet(
+    selectedCode: String,
     onSelect: (String) -> Unit,
-    onSwap: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
-
-    val baseList: List<LanguageItem> = if (isSourcePicker) {
-        Languages.SPEECH_LANGUAGES
-    } else {
-        Languages.ALL
-    }
-
-    val filtered = remember(query, baseList) {
+    val filtered = remember(query) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) baseList
-        else baseList.filter {
+        if (q.isEmpty()) Languages.ALL
+        else Languages.ALL.filter {
             it.englishName.lowercase().contains(q) ||
                 it.nativeName.lowercase().contains(q) ||
                 it.code.lowercase().contains(q)
         }
     }
 
-    val srcItem = Languages.byCode(selectedSourceCode)
-    val tgtItem = Languages.byCode(selectedTargetCode)
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = CmasterColors.SurfaceSheet,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .width(42.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(Color.White.copy(alpha = 0.28f))
-            )
-        }
+        containerColor = CmasterColors.SurfaceSheet
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.88f)
-                .padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.84f).padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = if (isSourcePicker) "50+ speech languages" else "70+ target languages",
+                text = "Offline Target Languages",
                 color = CmasterColors.TextPrimary,
-                fontSize = 21.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = if (isSourcePicker) "Pick the language you hear, or Auto Detect"
-                else "Pick the language to translate into",
+                text = "57 languages · 100% on-device via ML Kit",
                 color = CmasterColors.TextSecondary,
-                fontSize = 13.sp
+                fontSize = 12.5.sp
             )
-
             Spacer(modifier = Modifier.height(12.dp))
-
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search language…", color = CmasterColors.TextMuted, fontSize = 14.sp) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = CmasterColors.TextSecondary
-                    )
-                },
+                placeholder = { Text("Search language…", color = CmasterColors.TextMuted) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = CmasterColors.TextSecondary) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -140,43 +175,22 @@ fun LanguagePickerSheet(
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
-
             Spacer(modifier = Modifier.height(12.dp))
-
-            // 3-column grid of native-script language pills (mirrors Screenshot 9!)
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = 12.dp),
+                contentPadding = PaddingValues(bottom = 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(filtered, key = { it.code }) { item ->
-                    val isSelected = if (isSourcePicker) {
-                        item.code == selectedSourceCode
-                    } else {
-                        item.code == selectedTargetCode
-                    }
-                    val bgColor = when {
-                        isSelected && !isSourcePicker -> CmasterColors.Amber
-                        isSelected && isSourcePicker -> Color.White
-                        else -> Color(0xFF0D1326)
-                    }
-                    val txtColor = when {
-                        isSelected -> Color(0xFF0B0F1A)
-                        else -> CmasterColors.TextPrimary
-                    }
-
+                    val active = item.code == selectedCode
                     Box(
                         modifier = Modifier
-                            .height(48.dp)
+                            .height(46.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(bgColor)
-                            .border(
-                                width = 1.dp,
-                                color = if (isSelected) Color.Transparent else CmasterColors.BorderSubtle,
-                                shape = RoundedCornerShape(10.dp)
-                            )
+                            .background(if (active) CmasterColors.Amber else Color(0xFF0D1326))
+                            .border(1.dp, if (active) Color.Transparent else CmasterColors.BorderSubtle, RoundedCornerShape(10.dp))
                             .clickable {
                                 onSelect(item.code)
                                 onDismiss()
@@ -186,9 +200,9 @@ fun LanguagePickerSheet(
                     ) {
                         Text(
                             text = item.nativeName,
-                            color = txtColor,
+                            color = if (active) Color(0xFF0B0F1A) else CmasterColors.TextPrimary,
                             fontSize = 13.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -196,46 +210,79 @@ fun LanguagePickerSheet(
                     }
                 }
             }
-
-            // Bottom pinned pair summary pill (matching Screenshot 9!)
-            Row(
-                modifier = Modifier
-                    .padding(top = 6.dp, bottom = 18.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xFF1A223D))
-                    .border(1.dp, CmasterColors.BorderSubtle, RoundedCornerShape(24.dp))
-                    .clickable(onClick = onSwap)
-                    .padding(horizontal = 18.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Text(text = srcItem.flag, fontSize = 17.sp)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = srcItem.nativeName,
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Icon(
-                    imageVector = Icons.Rounded.SwapHoriz,
-                    contentDescription = "Swap",
-                    tint = Color(0xFF93C5FD),
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(text = tgtItem.flag, fontSize = 17.sp)
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = tgtItem.nativeName,
-                    color = CmasterColors.AmberText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
         }
     }
+}
+
+@Composable
+fun TranscriptHistoryDialog(
+    entries: List<SubtitleEntry>,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CmasterColors.SurfaceSheet,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("OCR History", color = CmasterColors.TextPrimary, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onClear) {
+                    Text("Clear", color = CmasterColors.DangerRed, fontSize = 13.sp)
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                entries.forEach { entry ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CmasterColors.SurfaceCardAlt)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = "${timeFmt.format(Date(entry.timestampMs))} · ${entry.latencyMs}ms",
+                            color = CmasterColors.TextMuted,
+                            fontSize = 10.5.sp
+                        )
+                        Text(entry.originalText, color = Color.White, fontSize = 13.5.sp)
+                        if (entry.translatedText.isNotBlank()) {
+                            Text(entry.translatedText, color = CmasterColors.AmberText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val txt = entries.joinToString("\n\n") { e ->
+                    buildString {
+                        append(e.originalText)
+                        if (e.translatedText.isNotBlank()) append("\n→ ${e.translatedText}")
+                    }
+                }
+                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cb.setPrimaryClip(ClipData.newPlainText("Cmaster OCR", txt))
+                Toast.makeText(context, "Copied!", Toast.LENGTH_SHORT).show()
+            }) {
+                Text("Copy All", color = CmasterColors.GlowSoft, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = CmasterColors.TextSecondary)
+            }
+        }
+    )
 }

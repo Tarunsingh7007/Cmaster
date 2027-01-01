@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Cmaster</string>
-    <string name="notif_channel_name">Live Subtitles</string>
-    <string name="notif_channel_desc">Controls for Cmaster floating real-time subtitles</string>
-    <string name="notif_running_title">Cmaster Live Subtitles</string>
-    <string name="notif_running_phone">Listening to phone audio…</string>
-    <string name="notif_running_mic">Listening to microphone…</string>
+    <string name="notif_channel_name">Local Screen OCR</string>
+    <string name="notif_channel_desc">Controls for Cmaster instant offline screen subtitle OCR</string>
+    <string name="notif_running_title">Cmaster Local OCR</string>
+    <string name="notif_running_text">Watching subtitle box · 100% on-device</string>
+    <string name="action_select_box">Select Box</string>
     <string name="action_stop">Stop</string>
     <string name="action_tap_through_on">Lock Touch</string>
     <string name="action_tap_through_off">Unlock Touch</string>

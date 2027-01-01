@@ -1,4 +1,3 @@
-# ProGuard rules for Cmaster
+# ProGuard rules for Cmaster (Local Screen OCR)
 -keepattributes *Annotation*
--dontwarn okhttp3.**
--dontwarn okio.**
+-keep class com.google.mlkit.** { *; }
