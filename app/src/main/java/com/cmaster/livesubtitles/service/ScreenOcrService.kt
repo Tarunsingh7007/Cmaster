@@ -70,6 +70,10 @@ class ScreenOcrService : Service() {
     private var ocrBusy = false
     private var pendingBitmap: Bitmap? = null
 
+    // 0.5s pacing queue so the next phrase waits cleanly instead of jumping instantly
+    private var delayedPhraseJob: Job? = null
+    private var lastPhraseEmittedMs = 0L
+
     override fun onCreate() {
         super.onCreate()
         overlayManager = OcrOverlayManager(
@@ -473,7 +477,25 @@ class ScreenOcrService : Service() {
         }
 
         val totalMs = System.currentTimeMillis() - t0
-        SessionBus.showSubtitle(text, translated, totalMs)
+        val now = System.currentTimeMillis()
+        val delayMs = s.phraseDelayMs.coerceIn(0, 2000).toLong()
+        val elapsedSinceLast = now - lastPhraseEmittedMs
+
+        if (delayMs > 0L && lastPhraseEmittedMs > 0L && elapsedSinceLast < delayMs) {
+            val waitMs = delayMs - elapsedSinceLast
+            delayedPhraseJob?.cancel()
+            delayedPhraseJob = scope.launch {
+                delay(waitMs)
+                if (SessionBus.state.value.isRunning) {
+                    lastPhraseEmittedMs = System.currentTimeMillis()
+                    SessionBus.showSubtitle(text, translated, totalMs)
+                }
+            }
+        } else {
+            delayedPhraseJob?.cancel()
+            lastPhraseEmittedMs = now
+            SessionBus.showSubtitle(text, translated, totalMs)
+        }
     }
 
     private fun cycleDisplayMode() {
@@ -544,6 +566,9 @@ class ScreenOcrService : Service() {
     }
 
     private fun stopProjectionOnly() {
+        delayedPhraseJob?.cancel()
+        delayedPhraseJob = null
+        lastPhraseEmittedMs = 0L
         loopJob?.cancel()
         loopJob = null
         pendingBitmap?.recycle()

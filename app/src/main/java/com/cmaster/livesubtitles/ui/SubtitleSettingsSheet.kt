@@ -117,6 +117,20 @@ fun SubtitleSettingsSheet(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
+                SectionLabel("NEXT PHRASE DELAY (PACING)")
+                LabeledSlider(
+                    valueLabel = "%.1f s".format(settings.phraseDelayMs / 1000f),
+                    value = settings.phraseDelayMs.toFloat(),
+                    range = 0f..2000f,
+                    steps = 19,
+                    onValueChange = { v ->
+                        val snapped = ((v / 100f).roundToInt() * 100).coerceIn(0, 2000)
+                        onUpdate { it.copy(phraseDelayMs = snapped) }
+                    }
+                )
+
+                Spacer(modifier = Modifier.height(18.dp))
+
                 SectionLabel("ROLLING LINES (OLD LINES MOVE UP)")
                 LabeledSlider(
                     valueLabel = "${settings.visibleHistoryLines}",

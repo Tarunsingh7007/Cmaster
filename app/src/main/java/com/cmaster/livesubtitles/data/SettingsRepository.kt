@@ -53,6 +53,7 @@ object SettingsRepository {
             bgOpacity = prefs.getInt("bgOpacity", 82).coerceIn(0, 100),
             autoClearSeconds = prefs.getInt("autoClearSeconds", 8).coerceIn(0, 30),
             minDisplaySeconds = prefs.getInt("minDisplaySeconds", 2).coerceIn(1, 8),
+            phraseDelayMs = prefs.getInt("phraseDelayMs", 500).coerceIn(0, 2000),
             visibleHistoryLines = prefs.getInt("visibleHistoryLines", 3).coerceIn(1, 6),
             overlayX = prefs.getInt("overlayX", 24),
             overlayY = prefs.getInt("overlayY", 180),
@@ -84,6 +85,7 @@ object SettingsRepository {
             .putInt("bgOpacity", s.bgOpacity)
             .putInt("autoClearSeconds", s.autoClearSeconds)
             .putInt("minDisplaySeconds", s.minDisplaySeconds)
+            .putInt("phraseDelayMs", s.phraseDelayMs)
             .putInt("visibleHistoryLines", s.visibleHistoryLines)
             .putInt("overlayX", s.overlayX)
             .putInt("overlayY", s.overlayY)

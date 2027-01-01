@@ -103,6 +103,7 @@ data class CmasterSettings(
     val bgOpacity: Int = 82,
     val autoClearSeconds: Int = 8,
     val minDisplaySeconds: Int = 2,     // Each line stays visible at least 2s before blank auto-clear
+    val phraseDelayMs: Int = 500,       // Minimum 0.5s gap before the next new phrase moves in
     val visibleHistoryLines: Int = 3,   // How many rolling lines show at once (newest bottom, older move UP)
 
     // Overlay position & resizable size
